@@ -9,24 +9,16 @@ the comprehensive set of ISO 18646-2 metrological performance indicators:
 - Radial Standard Deviation (Sl) and Angular Standard Deviation (So)
 - Attained Barycenter Coordinates (x_bar, y_bar)
 
-Operational Modes:
-------------------
-1. Closed-Loop Kinematic Simulation Mode (Default / Headless):
-   Integrates non-holonomic unicycle kinematics at 20 Hz (Euler forward) with the 
-   bias-free PioneerNN policy. Enables instantaneous, deterministic metrological 
-   evaluation without requiring an active Gazebo / GUI environment.
-
-2. Live Gazebo Simulator Mode (Activated via --gazebo):
-   Interfaces directly with Gazebo via ROS 2 (/odom and /cmd_vel topics) with 
-   automated initial pose teleportation.
-
-Docking & Stability Verification:
----------------------------------
-- SE(2) Metrological Distance Metric: d_pose = sqrt(d_xy^2 + (b * e_theta)^2)
-  where b = 0.086 m (half-track width of AgileX LIMO).
-- Capture Envelope: d_xy <= dist_tol (0.08 m = 8 cm) and |e_theta| <= angle_tol (0.26 rad ~ 15.0°).
-- Continuous Stationary Dwell: Robot must remain continuously immobile (movement < 5 mm,
-  velocities near zero) for at least dwell_time (default: 30.0s) within the capture envelope.
+Key Improvements:
+-----------------
+1. Centralized Configuration: Reads defaults from `config.json`.
+2. Strict Gazebo / Simulation Separation: Never falls back silently from
+   Gazebo (`--gazebo`) to kinematic simulation or mixes runs.
+3. Verified Gazebo Teleportation & Odometry Watchdog: Aborts immediately if
+   Gazebo teleportation fails or odometry becomes stale/NaN.
+4. True Geometric Symmetry & 720-Pose Full Grid Suite: Restores exact 135 deg
+   diagonal symmetry in `report` suite and adds `--suite full` (720 poses).
+5. Unified Arrival & Stationarity Criterion: Uses `check_docking_and_stationarity`.
 
 Project: LIMO Offline Learning (CERV / Lab-STICC / ENIB).
 Standards: ROS REP-103 & ISO 18646-2.
@@ -47,11 +39,11 @@ import collections
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 
-# Dynamic project root resolution
 _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
+from src.core.config import load_config, check_docking_and_stationarity, effective_speed_limits
 from src.core.pioneer_nn import PioneerNN, recast_angle
 from src.evaluation.data_logger import DataLogger
 from calculus.calculate_iso_metrics import compute_iso_18646_metrics
@@ -64,20 +56,21 @@ except (ImportError, RuntimeError):
     ROS2_AVAILABLE = False
     LimoROS2Interface = None
 
-# ==============================================================================
-# GLOBAL KINEMATIC LIMITS & METROLOGICAL CONSTANTS
-# ==============================================================================
-V_MAX = 0.50                   # Maximum linear velocity (m/s)
-W_MAX = 1.00                   # Maximum angular velocity (rad/s)
-X_MAX = 5.0                    # Arena spatial boundary X (m)
-Y_MAX = 5.0                    # Arena spatial boundary Y (m)
-HALF_TRACK_B = 0.086           # Half-track width b = L/2 (m) for AgileX LIMO
+_CFG = load_config()
+_KIN = _CFG["kinematics"]
+_DOCK = _CFG["docking_and_iso"]
+_NET = _CFG["network_and_training"]
 
-DEFAULT_DIST_TOL = 0.08        # 8 cm positioning radius from dock center (m)
-DEFAULT_ANGLE_TOL = 0.26       # ISO 18646-2 Heading orientation tolerance (rad) ~ 15.0 deg
-DEFAULT_DWELL_TIME = 30.0      # Required continuous stationary duration at dock (s)
-DEFAULT_MAX_DURATION = 150.0   # Extended mission ceiling to accommodate navigation + dwell (s)
-# ==============================================================================
+V_MAX = float(_KIN["v_max"])
+W_MAX = float(_KIN["w_max"])
+X_MAX = float(_KIN["x_max"])
+Y_MAX = float(_KIN["y_max"])
+HALF_TRACK_B = float(_KIN["half_track_b"])
+
+DEFAULT_DIST_TOL = float(_DOCK["dist_tol"])
+DEFAULT_ANGLE_TOL = float(_DOCK["angle_tol"])
+DEFAULT_DWELL_TIME = float(_DOCK["dwell_time"])
+DEFAULT_MAX_DURATION = float(_DOCK["max_duration"])
 
 
 def compute_se2_distance(dx: float, dy: float, dtheta: float, b: float = HALF_TRACK_B) -> Tuple[float, float]:
@@ -103,34 +96,68 @@ CANONICAL_TEST_SCENARIOS = [
 
 # 2. Extended Test Battery (20 systematic trials - 5 per quadrant)
 EXTENDED_TEST_SCENARIOS = [
-    # --- QUADRANT 1 (+X, +Y) : REVERSE / PARKING ---
     ("Test 01 - Q1 Short Frontal",   1.0,  0.8,  0.0,                 1),
     ("Test 02 - Q1 Medium Frontal",  2.0,  2.0,  0.0,                 1),
     ("Test 03 - Q1 Medium Lateral",  1.5,  2.5, -round(math.pi/2, 3), 1),
     ("Test 04 - Q1 Medium Oblique",  2.2,  1.2,  round(math.pi/4, 3), 1),
     ("Test 05 - Q1 Long Reverse",    3.0,  1.5,  round(math.pi, 3),   1),
 
-    # --- QUADRANT 2 (-X, +Y) : FORWARD DUBINS ---
     ("Test 06 - Q2 Short Frontal",  -1.0,  0.8,  0.0,                 2),
     ("Test 07 - Q2 Medium Frontal", -2.0,  2.0,  0.0,                 2),
     ("Test 08 - Q2 Medium Lateral", -2.5,  1.5, -round(math.pi/2, 3), 2),
     ("Test 09 - Q2 Medium Oblique", -2.2,  1.2, -round(math.pi/4, 3), 2),
     ("Test 10 - Q2 Long Oblique",   -3.0,  2.0,  round(math.pi/4, 3), 2),
 
-    # --- QUADRANT 3 (-X, -Y) : FORWARD DUBINS ---
     ("Test 11 - Q3 Short Reverse",  -1.0, -0.8,  round(math.pi, 3),   3),
     ("Test 12 - Q3 Medium Reverse", -2.0, -2.0,  round(math.pi, 3),   3),
     ("Test 13 - Q3 Medium Lateral", -1.5, -2.5,  round(math.pi/2, 3), 3),
     ("Test 14 - Q3 Medium Oblique", -2.2, -1.2,  round(3*math.pi/4, 3), 3),
     ("Test 15 - Q3 Long Frontal",   -3.0, -1.8,  0.0,                 3),
 
-    # --- QUADRANT 4 (+X, -Y) : REVERSE / PARKING ---
     ("Test 16 - Q4 Short Lateral",   1.0, -0.8, -round(math.pi/2, 3), 4),
     ("Test 17 - Q4 Medium Lateral",  2.0, -2.0, -round(math.pi/2, 3), 4),
     ("Test 18 - Q4 Medium Reverse",  2.5, -1.5,  round(math.pi, 3),   4),
     ("Test 19 - Q4 Medium Oblique",  2.2, -1.2, -round(math.pi/4, 3), 4),
     ("Test 20 - Q4 Long Oblique",    3.0, -1.8, -round(3*math.pi/4, 3), 4),
 ]
+
+# 3. Report Test Suite (4 Symmetric Diagonal Poses + 4 On-Axis Poses)
+REPORT_TEST_SCENARIOS = [
+    ("Test 1 - Diag Q1 (2,2) Frente p/ Centro (225°)",    2.0,  2.0, -3.0 * math.pi / 4.0, 1),
+    ("Test 2 - Diag Q4 (2,-2) Frente p/ Centro (135°)",   2.0, -2.0,  3.0 * math.pi / 4.0, 4),
+    ("Test 3 - Diag Q3 (-2,-2) Costas p/ Centro (225°)", -2.0, -2.0, -3.0 * math.pi / 4.0, 3),
+    ("Test 4 - Diag Q2 (-2,2) Costas p/ Centro (135°)",  -2.0,  2.0,  3.0 * math.pi / 4.0, 2),
+    ("Test 5 - Eixo +X (2,0) a 90°",                      2.0,  0.0,  math.pi / 2.0,       1),
+    ("Test 6 - Eixo -X (-2,0) a 270°",                   -2.0,  0.0, -math.pi / 2.0,       2),
+    ("Test 7 - Eixo +Y (0,2) a 0°",                       0.0,  2.0,  0.0,                 1),
+    ("Test 8 - Eixo -Y (0,-2) a 180°",                    0.0, -2.0,  math.pi,             4),
+]
+
+
+def build_full_720_scenarios() -> List[Tuple[str, float, float, float, int]]:
+    """
+    Constructs the exhaustive 720-pose multi-radius, multi-azimuth, multi-heading
+    evaluation grid (6 radii x 12 azimuths x 10 initial headings = 720 poses).
+    """
+    scenarios: List[Tuple[str, float, float, float, int]] = []
+    idx = 0
+    for r in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]:
+        for ang_deg in range(0, 360, 30):
+            x0 = round(r * math.cos(math.radians(ang_deg)), 4)
+            y0 = round(r * math.sin(math.radians(ang_deg)), 4)
+            if x0 >= 0 and y0 >= 0:
+                quad = 1
+            elif x0 < 0 and y0 >= 0:
+                quad = 2
+            elif x0 < 0 and y0 < 0:
+                quad = 3
+            else:
+                quad = 4
+            for th_deg in range(0, 360, 36):
+                idx += 1
+                th0 = recast_angle(math.radians(th_deg))
+                scenarios.append((f"Grid720_{idx:03d}_r{r:.1f}_a{ang_deg}_th{th_deg}", x0, y0, th0, quad))
+    return scenarios
 
 
 def run_simulated_benchmark_run(
@@ -146,22 +173,25 @@ def run_simulated_benchmark_run(
     dwell_time_required: float = DEFAULT_DWELL_TIME,
     output_dir: str = "data/evaluation/batch_run",
     output_images_dir: Optional[str] = None,
-    save_session_plot: bool = True
+    save_session_plot: bool = True,
+    save_csv: bool = True,
+    cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Executes a single benchmark run under 20 Hz closed-loop kinematic simulation.
     """
-    print(f"\n>>> Starting (Kinematic Simulation) : {run_name} (Initial pose: x={x0:.2f}m, y={y0:.2f}m, θ={math.degrees(th0):.1f}°)")
-
-    logger = DataLogger()
-    dt = 0.050  # 20 Hz
+    cfg = cfg or load_config()
+    dt = float(cfg["kinematics"]["dt"])
+    _, v_max_eff, w_max_eff = effective_speed_limits(cfg)
+    win_n = int(cfg["docking_and_iso"]["window_samples"])
     max_steps = int(max_duration / dt)
 
-    x, y, th = x0, y0, th0
+    logger = DataLogger()
+    x, y, th = float(x0), float(y0), float(th0)
     success = False
     elapsed = 0.0
     dwell_timer = 0.0
-    pos_window: collections.deque[Tuple[float, float, float, float]] = collections.deque(maxlen=20)
+    pos_window: collections.deque[Tuple[float, float, float, float]] = collections.deque(maxlen=win_n)
 
     for step in range(max_steps):
         elapsed = step * dt
@@ -170,9 +200,8 @@ def run_simulated_benchmark_run(
         thr = recast_angle(th)
         e_theta = recast_angle(th - target[2])
 
-        dist_xy, dist_pose = compute_se2_distance(dx, dy, e_theta)
+        dist_xy, _ = compute_se2_distance(dx, dy, e_theta)
 
-        # Robot-relative target representation
         x_target_robot = dx * math.cos(thr) + dy * math.sin(thr)
         y_target_robot = -dx * math.sin(thr) + dy * math.cos(thr)
 
@@ -182,62 +211,55 @@ def run_simulated_benchmark_run(
 
         cost = in_0 ** 2 + in_1 ** 2 + in_2 ** 2
 
-        # Model evaluation with 3 inputs
         cmd_raw = model([in_0, in_1, in_2])
         out_v = float(cmd_raw[0])
         out_w = float(cmd_raw[1])
 
-        # Output denormalization (pure end-to-end neural output)
-        v_cmd = max(-V_MAX, min(V_MAX, out_v * V_MAX))
-        w_cmd = max(-W_MAX, min(W_MAX, out_w * W_MAX))
-
-        # Physical immobilization window verification
-        pos_window.append((elapsed, x, y, th))
-        if len(pos_window) >= 20:
-            t_old, x_old, y_old, th_old = pos_window[0]
-            d_moved_window = math.hypot(x - x_old, y - y_old)
-            d_rot_window = abs(recast_angle(th - th_old))
+        if not (math.isfinite(out_v) and math.isfinite(out_w)):
+            v_cmd, w_cmd = 0.0, 0.0
         else:
-            d_moved_window = 0.0
-            d_rot_window = 0.0
+            v_cmd = max(-v_max_eff, min(v_max_eff, out_v * v_max_eff))
+            w_cmd = max(-w_max_eff, min(w_max_eff, out_w * w_max_eff))
 
-        is_stopped_cmds = (abs(v_cmd) < 0.03 and abs(w_cmd) < 0.04)
-        is_stopped_motion = (len(pos_window) >= 20 and d_moved_window < 0.008 and d_rot_window < 0.02)
-        is_stationary = is_stopped_cmds or is_stopped_motion
+        pos_window.append((elapsed, x, y, th))
+        in_dock_envelope, is_stationary = check_docking_and_stationarity(
+            dist_xy=dist_xy,
+            e_theta=e_theta,
+            v_cmd=v_cmd,
+            w_cmd=w_cmd,
+            pos_window=pos_window,
+            dist_tol=dist_tol,
+            angle_tol=angle_tol,
+            cfg=cfg,
+        )
 
-        # Continuous stationary dwell within capture envelope
-        in_dock_envelope = (dist_xy <= dist_tol and abs(e_theta) <= angle_tol)
-
-        if step > 20 and in_dock_envelope and is_stationary:
+        if step >= win_n and in_dock_envelope and is_stationary:
             dwell_timer += dt
             if dwell_timer >= dwell_time_required:
-                print(f"    [Success] Docked and stabilized! Immobile for {dwell_timer:.1f}s at t={elapsed:.1f}s (d={dist_xy*100:.2f}cm, θ={math.degrees(abs(e_theta)):.1f}°)")
                 success = True
+                logger.log(position=[x, y, th], target=target, command=[v_cmd, w_cmd], grad=[0.0, 0.0], cost=cost, sim_time=elapsed)
                 break
         else:
             dwell_timer = 0.0
 
-        logger.log(position=[x, y, th], target=target, command=[v_cmd, w_cmd], grad=[0.0, 0.0], cost=cost, sim_time=elapsed)
+        if save_csv:
+            logger.log(position=[x, y, th], target=target, command=[v_cmd, w_cmd], grad=[0.0, 0.0], cost=cost, sim_time=elapsed)
 
-        # 20 Hz Euler forward unicycle integration
         x += v_cmd * math.cos(th) * dt
         y += v_cmd * math.sin(th) * dt
         th = recast_angle(th + w_cmd * dt)
 
-    if not success:
-        print(f"    [Ended] Duration: {elapsed:.1f}s. Final: d={dist_xy*100:.2f}cm, θ={math.degrees(abs(e_theta)):.1f}° (Dwell: {dwell_timer:.1f}s / {dwell_time_required:.1f}s)")
+    if save_csv:
+        os.makedirs(output_dir, exist_ok=True)
+        img_dir = output_images_dir if output_images_dir else output_dir
+        os.makedirs(img_dir, exist_ok=True)
 
-    # Save CSV trajectory and visualization plot
-    os.makedirs(output_dir, exist_ok=True)
-    img_dir = output_images_dir if output_images_dir else output_dir
-    os.makedirs(img_dir, exist_ok=True)
-
-    slug = run_name.lower().replace(" ", "_").replace("-", "").replace("__", "_")
-    csv_path = os.path.join(output_dir, f"{slug}.csv")
-    png_path = os.path.join(img_dir, f"{slug}.png")
-    logger.save(csv_path)
-    if save_session_plot:
-        logger.save_plot(png_path)
+        slug = run_name.lower().replace(" ", "_").replace("-", "").replace("__", "_")
+        csv_path = os.path.join(output_dir, f"{slug}.csv")
+        png_path = os.path.join(img_dir, f"{slug}.png")
+        logger.save(csv_path)
+        if save_session_plot:
+            logger.save_plot(png_path)
 
     err_dist = math.hypot(x - target[0], y - target[1])
     err_theta = abs(recast_angle(th - target[2]))
@@ -253,7 +275,7 @@ def run_simulated_benchmark_run(
         "thf": th,
         "err_dist": err_dist,
         "err_theta": err_theta,
-        "err_pose": err_pose
+        "err_pose": err_pose,
     }
 
 
@@ -271,22 +293,32 @@ def run_gazebo_benchmark_run(
     dwell_time_required: float = DEFAULT_DWELL_TIME,
     output_dir: str = "data/evaluation/batch_run",
     output_images_dir: Optional[str] = None,
-    save_session_plot: bool = True
+    save_session_plot: bool = True,
+    cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Executes a single benchmark run under Gazebo with automated teleportation and dwell verification.
+    Executes a single benchmark run under Gazebo with verified teleportation,
+    odometry health watchdog, and unified dwell verification.
     """
+    cfg = cfg or load_config()
+    dt = float(cfg["kinematics"]["dt"])
+    _, v_max_eff, w_max_eff = effective_speed_limits(cfg)
+    win_n = int(cfg["docking_and_iso"]["window_samples"])
+
     print(f"\n>>> Starting (Gazebo ROS 2) : {run_name} (Initial pose: x={x0:.2f}m, y={y0:.2f}m, θ={math.degrees(th0):.1f}°)")
 
-    robot.teleport_gazebo(x0, y0, th0)
+    if not robot.teleport_gazebo(x0, y0, th0):
+        raise RuntimeError(
+            f"Gazebo teleportation failed for {run_name} to (x={x0}, y={y0}, theta={th0}). "
+            "Refusing to run trial with invalid/forged starting pose."
+        )
     time.sleep(0.4)
 
     logger = DataLogger()
     start_time = time.time()
-    dt = 0.050
     success = False
     dwell_timer = 0.0
-    pos_window: collections.deque[Tuple[float, float, float, float]] = collections.deque(maxlen=20)
+    pos_window: collections.deque[Tuple[float, float, float, float]] = collections.deque(maxlen=win_n)
 
     while rclpy.ok():
         elapsed = time.time() - start_time
@@ -294,13 +326,21 @@ def run_gazebo_benchmark_run(
             print(f"    [Timeout] Mission ceiling of {max_duration:.1f}s reached.")
             break
 
+        if not robot.is_odom_healthy():
+            robot.stop()
+            raise RuntimeError(f"Odometry stream frozen or invalid (NaN/stale) during Gazebo trial {run_name}.")
+
         pos = robot.get_position()
+        if not all(math.isfinite(float(p)) for p in pos[:3]):
+            robot.stop()
+            raise RuntimeError(f"Non-finite odometry pose encountered during Gazebo trial {run_name}.")
+
         dx = target[0] - pos[0]
         dy = target[1] - pos[1]
         theta_r = recast_angle(pos[2])
         e_theta = recast_angle(pos[2] - target[2])
 
-        dist_xy, dist_pose = compute_se2_distance(dx, dy, e_theta)
+        dist_xy, _ = compute_se2_distance(dx, dy, e_theta)
 
         x_target_robot = dx * math.cos(theta_r) + dy * math.sin(theta_r)
         y_target_robot = -dx * math.sin(theta_r) + dy * math.cos(theta_r)
@@ -315,24 +355,23 @@ def run_gazebo_benchmark_run(
         out_v = float(cmd_raw[0])
         out_w = float(cmd_raw[1])
 
-        # Output denormalization (pure end-to-end neural output)
-        v_cmd = max(-V_MAX, min(V_MAX, out_v * V_MAX))
-        w_cmd = max(-W_MAX, min(W_MAX, out_w * W_MAX))
+        if not (math.isfinite(out_v) and math.isfinite(out_w)):
+            v_cmd, w_cmd = 0.0, 0.0
+        else:
+            v_cmd = max(-v_max_eff, min(v_max_eff, out_v * v_max_eff))
+            w_cmd = max(-w_max_eff, min(w_max_eff, out_w * w_max_eff))
 
         pos_window.append((elapsed, pos[0], pos[1], pos[2]))
-        if len(pos_window) >= 20:
-            t_old, x_old, y_old, th_old = pos_window[0]
-            d_moved_window = math.hypot(pos[0] - x_old, pos[1] - y_old)
-            d_rot_window = abs(recast_angle(pos[2] - th_old))
-        else:
-            d_moved_window = 0.0
-            d_rot_window = 0.0
-
-        is_stopped_cmds = (abs(v_cmd) < 0.03 and abs(w_cmd) < 0.04)
-        is_stopped_motion = (len(pos_window) >= 20 and d_moved_window < 0.008 and d_rot_window < 0.02)
-        is_stationary = is_stopped_cmds or is_stopped_motion
-
-        in_dock_envelope = (dist_xy <= dist_tol and abs(e_theta) <= angle_tol)
+        in_dock_envelope, is_stationary = check_docking_and_stationarity(
+            dist_xy=dist_xy,
+            e_theta=e_theta,
+            v_cmd=v_cmd,
+            w_cmd=w_cmd,
+            pos_window=pos_window,
+            dist_tol=dist_tol,
+            angle_tol=angle_tol,
+            cfg=cfg,
+        )
 
         if elapsed > 1.0 and in_dock_envelope and is_stationary:
             dwell_timer += dt
@@ -377,33 +416,55 @@ def run_gazebo_benchmark_run(
         "thf": final_pos[2],
         "err_dist": err_dist,
         "err_theta": err_theta,
-        "err_pose": err_pose
+        "err_pose": err_pose,
     }
 
 
 def run_batch_benchmark(
-    weights_path: str = "models/supervised_w_torch_diff.json",
+    weights_path: Optional[str] = None,
     output_dir: Optional[str] = None,
     use_gazebo: bool = False,
-    suite: str = "canonical",
-    dist_tol: float = DEFAULT_DIST_TOL,
-    angle_tol: float = DEFAULT_ANGLE_TOL,
-    dwell_time: float = DEFAULT_DWELL_TIME,
-    max_duration: float = DEFAULT_MAX_DURATION,
-    repeats: int = 5
+    suite: Optional[str] = None,
+    dist_tol: Optional[float] = None,
+    angle_tol: Optional[float] = None,
+    dwell_time: Optional[float] = None,
+    max_duration: Optional[float] = None,
+    repeats: Optional[int] = None,
+    speed_scale: Optional[float] = None,
+    config_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Executes the comprehensive benchmarking battery and synthesizes ISO 18646-2 metrology.
-    Per ISO 18646-2 Clause 4.2, each nominal starting pose (x0, y0, th0) is repeated
-    `repeats` times to evaluate unidirectional position/orientation accuracy and repeatability.
+    Never silently falls back from Gazebo to kinematic simulation.
     """
-    repeats = max(1, int(repeats))
-    scenarios = EXTENDED_TEST_SCENARIOS if suite == "extended" else CANONICAL_TEST_SCENARIOS
+    cfg = load_config(config_path)
+    dock_cfg = cfg["docking_and_iso"]
+    net_cfg = cfg["network_and_training"]
+
+    weights_path = weights_path or net_cfg["weights_path"]
+    suite = suite or dock_cfg["default_suite"]
+    dist_tol = float(dist_tol if dist_tol is not None else dock_cfg["dist_tol"])
+    angle_tol = float(angle_tol if angle_tol is not None else dock_cfg["angle_tol"])
+    dwell_time = float(dwell_time if dwell_time is not None else dock_cfg["dwell_time"])
+    max_duration = float(max_duration if max_duration is not None else dock_cfg["max_duration"])
+    repeats = max(1, int(repeats if repeats is not None else dock_cfg["default_repeats"]))
+    speed_scale_eff, v_max_eff, w_max_eff = effective_speed_limits(cfg, speed_scale)
+    cfg["kinematics"]["speed_scale"] = speed_scale_eff  # propagate the override to every run
+
+    if suite == "extended":
+        scenarios = EXTENDED_TEST_SCENARIOS
+    elif suite == "report":
+        scenarios = REPORT_TEST_SCENARIOS
+    elif suite in ("full", "grid720"):
+        scenarios = build_full_720_scenarios()
+    else:
+        scenarios = CANONICAL_TEST_SCENARIOS
 
     now = datetime.now()
     timestamp_folder = now.strftime("test_%Y_%m_%d_%S_%M_%H")
 
-    if output_dir and os.path.basename(os.path.normpath(output_dir)).startswith("test_"):
+    base_name = os.path.basename(os.path.normpath(output_dir)) if output_dir else ""
+    if output_dir and (base_name.startswith("test_") or base_name.startswith("relatorio")):
         test_dir = output_dir
     else:
         base_eval_dir = output_dir if (output_dir and output_dir != "data/evaluation/batch_run") else "data/evaluation"
@@ -419,77 +480,76 @@ def run_batch_benchmark(
     print("=" * 78)
     print(f"Policy Under Test    : {weights_path}")
     print(f"Execution Engine     : {'Gazebo (ROS 2)' if use_gazebo else 'Kinematic Simulation (20 Hz)'}")
-    print(f"Kinematic Limits     : V_MAX = {V_MAX:.2f} m/s | W_MAX = {W_MAX:.2f} rad/s")
+    print(f"Kinematic Limits     : V_MAX = {v_max_eff:.3f} m/s (v_max {V_MAX:.2f} x speed_scale {speed_scale_eff:.2f}) | W_MAX = {w_max_eff:.2f} rad/s")
     print(f"Docking Envelope     : Position <= {dist_tol * 100:.1f} cm | Orientation <= {math.degrees(angle_tol):.1f}°")
     print(f"Stationary Dwell     : {dwell_time:.1f} s continuous immobilization requirement")
     print(f"Test Suite Selected  : {suite.upper()} ({len(scenarios)} starting poses x {repeats} reps = {len(scenarios) * repeats} trials)")
     print(f"Artifact Destination : {test_dir}")
-    print(f"  ├── CSV Data Traces: {data_dir}")
-    print(f"  └── Image Dashboard: {images_dir}")
     print("=" * 78)
 
-    # 1. Load Policy
-    model = PioneerNN(input_size=3, hidden_size=1000, output_size=2, use_bias=True)
+    model = PioneerNN(
+        input_size=int(net_cfg["input_size"]),
+        hidden_size=int(net_cfg["hidden_size"]),
+        output_size=int(net_cfg["output_size"]),
+        use_bias=bool(net_cfg["use_bias"]),
+    )
     model.load_from_json_file(weights_path)
     model.eval()
 
     results = []
     results_by_scenario: Dict[int, List[Dict[str, Any]]] = collections.defaultdict(list)
 
-    # 2. Execute Trials (ISO 18646-2 repeated trials per nominal starting pose)
     if use_gazebo:
         if not ROS2_AVAILABLE:
-            print("[Warning] rclpy or ROS 2 not detected in environment. Falling back to Kinematic Simulation.")
-            use_gazebo = False
-        else:
-            try:
-                rclpy.init()
-                robot = LimoROS2Interface(safety_limits=False)
-                for idx, (name, x0, y0, th0, quad) in enumerate(scenarios, start=1):
-                    for rep in range(1, repeats + 1):
-                        run_label = f"Run_{idx}_Q{quad}" if rep == 1 else f"Rep{rep}_Run_{idx}_Q{quad}"
-                        res = run_gazebo_benchmark_run(
-                            robot=robot,
-                            model=model,
-                            x0=x0, y0=y0, th0=th0,
-                            run_name=run_label,
-                            target=[0.0, 0.0, 0.0],
-                            max_duration=max_duration,
-                            dist_tol=dist_tol,
-                            angle_tol=angle_tol,
-                            dwell_time_required=dwell_time,
-                            output_dir=data_dir,
-                            output_images_dir=images_dir,
-                            save_session_plot=(rep == 1)
-                        )
-                        res["scenario_id"] = idx
-                        res["scenario_name"] = name
-                        res["quadrant"] = quad
-                        res["x0"] = x0
-                        res["y0"] = y0
-                        res["th0"] = th0
-                        res["rep"] = rep
-                        results.append(res)
-                        results_by_scenario[idx].append(res)
-                        time.sleep(0.5)
-            except Exception as e:
-                print(f"[Gazebo Warning] Communication failure: {e}. Falling back to simulation.")
-                use_gazebo = False
-            finally:
-                if 'robot' in locals() and robot:
-                    robot.stop()
-                    robot.cleanup()
-                if rclpy.ok():
-                    rclpy.shutdown()
-
-    if not use_gazebo:
+            raise RuntimeError(
+                "Gazebo execution (--gazebo) was requested, but ROS 2 (rclpy) is not available. "
+                "Refusing to silently fall back to kinematic simulation."
+            )
+        robot = None
+        try:
+            rclpy.init()
+            robot = LimoROS2Interface(safety_limits=False)
+            for idx, (name, x0, y0, th0, quad) in enumerate(scenarios, start=1):
+                for rep in range(1, repeats + 1):
+                    run_label = f"Run_{idx}_Q{quad}" if rep == 1 else f"Rep{rep}_Run_{idx}_Q{quad}"
+                    res = run_gazebo_benchmark_run(
+                        robot=robot,
+                        model=model,
+                        x0=x0, y0=y0, th0=th0,
+                        run_name=run_label,
+                        target=[0.0, 0.0, 0.0],
+                        max_duration=max_duration,
+                        dist_tol=dist_tol,
+                        angle_tol=angle_tol,
+                        dwell_time_required=dwell_time,
+                        output_dir=data_dir,
+                        output_images_dir=images_dir,
+                        save_session_plot=(rep == 1 and len(scenarios) <= 20),
+                        cfg=cfg,
+                    )
+                    res["scenario_id"] = idx
+                    res["scenario_name"] = name
+                    res["quadrant"] = quad
+                    res["x0"] = x0
+                    res["y0"] = y0
+                    res["th0"] = th0
+                    res["rep"] = rep
+                    results.append(res)
+                    results_by_scenario[idx].append(res)
+                    time.sleep(0.5)
+        finally:
+            if robot is not None:
+                robot.stop()
+                robot.cleanup()
+            if ROS2_AVAILABLE and rclpy.ok():
+                rclpy.shutdown()
+    else:
+        save_individual_plots = (len(scenarios) <= 20)
         for idx, (name, x0, y0, th0, quad) in enumerate(scenarios, start=1):
             for rep in range(1, repeats + 1):
                 if rep == 1:
                     rx0, ry0, rth0 = x0, y0, th0
                 else:
-                    # Physical placement tolerance (~1 cm position, ~1 deg orientation)
-                    # per ISO 18646-2 repeated trials around nominal starting mark (x0, y0, th0)
                     rng = random.Random(42 + idx * 100 + rep)
                     rx0 = round(x0 + rng.gauss(0.0, 0.010), 4)
                     ry0 = round(y0 + rng.gauss(0.0, 0.010), 4)
@@ -506,7 +566,9 @@ def run_batch_benchmark(
                     dwell_time_required=dwell_time,
                     output_dir=data_dir,
                     output_images_dir=images_dir,
-                    save_session_plot=(rep == 1)
+                    save_session_plot=(rep == 1 and save_individual_plots),
+                    save_csv=True,
+                    cfg=cfg,
                 )
                 res["scenario_id"] = idx
                 res["scenario_name"] = name
@@ -522,7 +584,6 @@ def run_batch_benchmark(
         print("[Error] No benchmark runs were executed.")
         return {}
 
-    # 3. Calculate ISO 18646-2 Metrological Metrics (Per Starting Position & Global)
     scenario_iso_rows = []
     print("\n" + "=" * 78)
     print("   ISO 18646-2 UNIDIRECTIONAL METROLOGY PER STARTING POSE (CLAUSE 4.2)")
@@ -537,11 +598,12 @@ def run_batch_benchmark(
             s_succ = sum(1 for r in s_runs if r["success"])
             s_rate = round(100.0 * s_succ / len(s_runs), 1)
             mean_el = round(sum(r["elapsed"] for r in s_runs) / len(s_runs), 2)
-            print(
-                f"  • Pose {idx:02d} ({name:<20s} | n={len(s_runs)}) : "
-                f"Ap={s_iso['Ap']*100:.2f}cm | Rp={s_iso['Rp']*100:.2f}cm | "
-                f"Ao={s_iso['Ao_abs_deg']:.2f}° | Ro={s_iso['Ro_deg']:.2f}°"
-            )
+            if len(scenarios) <= 30 or idx <= 10 or not all(r["success"] for r in s_runs):
+                print(
+                    f"  • Pose {idx:03d} ({name:<28s} | n={len(s_runs)}) : "
+                    f"Ap={s_iso['Ap']*100:.2f}cm | Rp={s_iso['Rp']*100:.2f}cm | "
+                    f"Ao={s_iso['Ao_abs_deg']:.2f}° | Ro={s_iso['Ro_deg']:.2f}° | Succ={s_rate:.0f}%"
+                )
             scenario_iso_rows.append({
                 "scenario_id": idx,
                 "scenario_name": name,
@@ -573,58 +635,43 @@ def run_batch_benchmark(
 
     trials_for_iso = [{"xf": r["xf"], "yf": r["yf"], "thf": r["thf"]} for r in results]
     iso_metrics = compute_iso_18646_metrics(trials_for_iso, xc=0.0, yc=0.0, oc=0.0)
+    successful_runs = sum(1 for r in results if r["success"])
+    success_rate_pct = round(100.0 * successful_runs / max(1, len(results)), 2)
+
+    ap_limit = float(dock_cfg["iso_ap_limit_m"])
+    ao_limit = float(dock_cfg["iso_ao_limit_deg"])
 
     print("\n" + "=" * 78)
     print("           ISO 18646-2 CLOSED-LOOP METROLOGICAL CERTIFICATION REPORT")
     print("=" * 78)
     if iso_metrics:
-        print(f"  • Sample Population (n)           : {iso_metrics['n']}")
-        print(f"  • Position Accuracy (Ap)          : {iso_metrics['Ap']:.4f} m   (Requirement: < 0.25 m)")
-        print(f"  • Orientation Accuracy (Ao)       : {iso_metrics['Ao_abs_deg']:.2f}°  (Requirement: < 15.0°)")
+        iso_metrics["success_rate"] = success_rate_pct
+        iso_metrics["successful_runs"] = successful_runs
+        iso_metrics["total_runs"] = len(results)
+        ap_ok = (iso_metrics["Ap"] < ap_limit) and (successful_runs == len(results))
+        ao_ok = (iso_metrics["Ao_abs_deg"] < ao_limit) and (successful_runs == len(results))
+        print(f"  • Sample Population (n)           : {iso_metrics['n']} ({successful_runs}/{len(results)} converged = {success_rate_pct:.1f}%)")
+        print(f"  • Position Accuracy (Ap)          : {iso_metrics['Ap']:.4f} m   (Requirement: < {ap_limit:.2f} m)")
+        print(f"  • Orientation Accuracy (Ao)       : {iso_metrics['Ao_abs_deg']:.2f}°  (Requirement: < {ao_limit:.1f}°)")
         print(f"  • Position Repeatability (Rp)     : {iso_metrics['Rp']:.4f} m")
         print(f"  • Orientation Repeatability (Ro)  : {iso_metrics['Ro_deg']:.2f}°")
         print(f"  • Radial Dispersion Std (Sl)      : {iso_metrics['Sl']:.4f} m")
         print(f"  • Angular Dispersion Std (So)     : {iso_metrics['So_deg']:.2f}°")
         print(f"  • Attained Barycenter (X, Y)      : ({iso_metrics['x_bar']:.4f}, {iso_metrics['y_bar']:.4f}) m")
 
-        # Save consolidated ISO CSV report
         iso_csv_path = os.path.join(data_dir, "iso_18646_metrics.csv")
         with open(iso_csv_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(["ISO 18646-2 Metric", "Value", "Unit", "Compliance Status"])
-            writer.writerow(["Position Accuracy (Ap)", f"{iso_metrics['Ap']:.4f}", "m", "COMPLIANT" if iso_metrics['Ap'] < 0.25 else "OUT_OF_SPEC"])
-            writer.writerow(["Orientation Accuracy (Ao)", f"{iso_metrics['Ao_abs_deg']:.2f}", "deg", "COMPLIANT" if iso_metrics['Ao_abs_deg'] < 15.0 else "OUT_OF_SPEC"])
-            writer.writerow(["Position Repeatability (Rp)", f"{iso_metrics['Rp']:.4f}", "m", "VERIFIED"])
-            writer.writerow(["Orientation Repeatability (Ro)", f"{iso_metrics['Ro_deg']:.2f}", "deg", "VERIFIED"])
+            writer.writerow(["Position Accuracy (Ap)", f"{iso_metrics['Ap']:.4f}", "m", "COMPLIANT" if ap_ok else "OUT_OF_SPEC"])
+            writer.writerow(["Orientation Accuracy (Ao)", f"{iso_metrics['Ao_abs_deg']:.2f}", "deg", "COMPLIANT" if ao_ok else "OUT_OF_SPEC"])
+            writer.writerow(["Position Repeatability (Rp)", f"{iso_metrics['Rp']:.4f}", "m", "VERIFIED" if successful_runs == len(results) else "INCOMPLETE"])
+            writer.writerow(["Orientation Repeatability (Ro)", f"{iso_metrics['Ro_deg']:.2f}", "deg", "VERIFIED" if successful_runs == len(results) else "INCOMPLETE"])
             writer.writerow(["Radial Dispersion Std (Sl)", f"{iso_metrics['Sl']:.4f}", "m", "VERIFIED"])
             writer.writerow(["Angular Dispersion Std (So)", f"{iso_metrics['So_deg']:.2f}", "deg", "VERIFIED"])
+            writer.writerow(["Convergence Success Rate", f"{success_rate_pct:.2f}", "%", "COMPLIANT" if successful_runs == len(results) else "OUT_OF_SPEC"])
         print(f"\n[Success] Metrological certification report saved to: {iso_csv_path}")
 
-        # 4. Generate Comparative Visualizer Reports
-        try:
-            from src.visualization.benchmark_visualizer import generate_all_evaluation_reports
-            generate_all_evaluation_reports(
-                batch_dir=data_dir,
-                prefix="benchmark",
-                regenerate_sessions=False,
-                output_images_dir=images_dir
-            )
-        except Exception as e:
-            print(f"[Visualizer] Plot generation notice: {e}")
-
-        # Synchronize legacy mirror directory
-        try:
-            legacy_dir = "data/evaluation/batch_run"
-            os.makedirs(legacy_dir, exist_ok=True)
-            shutil.copy2(iso_csv_path, os.path.join(legacy_dir, "iso_18646_metrics.csv"))
-            for fn in os.listdir(data_dir):
-                shutil.copy2(os.path.join(data_dir, fn), os.path.join(legacy_dir, fn))
-            for fn in os.listdir(images_dir):
-                shutil.copy2(os.path.join(images_dir, fn), os.path.join(legacy_dir, fn))
-        except Exception:
-            pass
-
-    successful_runs = sum(1 for r in results if r["success"])
     params = {
         "test_id": timestamp_folder,
         "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -633,7 +680,7 @@ def run_batch_benchmark(
         "suite": suite,
         "total_runs": len(results),
         "successful_runs": successful_runs,
-        "success_rate_pct": round(100.0 * successful_runs / max(1, len(results)), 2),
+        "success_rate_pct": success_rate_pct,
         "average_elapsed_sec": round(sum(r["elapsed"] for r in results) / max(1, len(results)), 2),
         "parameters": {
             "dist_tol_m": dist_tol,
@@ -641,8 +688,10 @@ def run_batch_benchmark(
             "dwell_time_s": dwell_time,
             "max_duration_s": max_duration,
             "half_track_b_m": HALF_TRACK_B,
-            "v_max_mps": V_MAX,
-            "w_max_radps": W_MAX,
+            "speed_scale": speed_scale_eff,
+            "v_max_nominal_mps": V_MAX,
+            "v_max_effective_mps": v_max_eff,
+            "w_max_radps": w_max_eff,
             "x_max_m": X_MAX,
             "y_max_m": Y_MAX,
         },
@@ -676,33 +725,62 @@ def run_batch_benchmark(
     with open(params_path, "w", encoding="utf-8") as f:
         json.dump(params, f, indent=2, ensure_ascii=False)
     print(f"[Success] Batch benchmark parameters recorded in: {params_path}")
+
+    if iso_metrics:
+        try:
+            from src.visualization.benchmark_visualizer import generate_all_evaluation_reports
+            generate_all_evaluation_reports(
+                batch_dir=data_dir,
+                prefix="benchmark",
+                regenerate_sessions=False,
+                output_images_dir=images_dir
+            )
+        except Exception as e:
+            print(f"[Visualizer] Plot generation notice: {e}")
+
+        try:
+            legacy_dir = "data/evaluation/batch_run"
+            os.makedirs(legacy_dir, exist_ok=True)
+            shutil.copy2(os.path.join(data_dir, "iso_18646_metrics.csv"), os.path.join(legacy_dir, "iso_18646_metrics.csv"))
+            shutil.copy2(params_path, os.path.join(legacy_dir, "params.json"))
+            for fn in os.listdir(data_dir):
+                shutil.copy2(os.path.join(data_dir, fn), os.path.join(legacy_dir, fn))
+            for fn in os.listdir(images_dir):
+                shutil.copy2(os.path.join(images_dir, fn), os.path.join(legacy_dir, fn))
+        except Exception:
+            pass
+
     print("=" * 78 + "\n")
     return params
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Automated ISO 18646-2 Benchmarking Pipeline (AgileX LIMO).")
-    parser.add_argument("--weights", "--model", dest="weights", type=str, default="models/supervised_w_torch_diff.json", help="Path to synaptic weights JSON")
+    parser.add_argument("--weights", "--model", dest="weights", type=str, default=None, help="Path to synaptic weights JSON")
     parser.add_argument("--outdir", type=str, default="data/evaluation", help="Destination directory for benchmark telemetry")
-    parser.add_argument("--suite", type=str, default="canonical", choices=["extended", "canonical"], help="Benchmark suite (canonical: 8 runs, extended: 20 runs)")
-    parser.add_argument("--gazebo", action="store_true", help="Execute under live Gazebo simulation via ROS 2")
+    parser.add_argument("--suite", type=str, default=None, choices=["extended", "canonical", "report", "full", "grid720"], help="Benchmark suite")
+    parser.add_argument("--gazebo", action="store_true", help="Execute under live Gazebo simulation via ROS 2 (no silent fallback)")
     parser.add_argument("--sim", action="store_true", help="Force pure 20 Hz kinematic simulation")
-    parser.add_argument("--dist-tol", type=float, default=DEFAULT_DIST_TOL, help=f"Docking positioning tolerance (default: {DEFAULT_DIST_TOL}m)")
-    parser.add_argument("--angle-tol", type=float, default=DEFAULT_ANGLE_TOL, help=f"Docking orientation tolerance (default: {DEFAULT_ANGLE_TOL}rad)")
-    parser.add_argument("--dwell-time", type=float, default=DEFAULT_DWELL_TIME, help=f"Required stationary dwell time at dock (default: {DEFAULT_DWELL_TIME}s)")
-    parser.add_argument("--max-time", type=float, default=DEFAULT_MAX_DURATION, help=f"Maximum duration ceiling (default: {DEFAULT_MAX_DURATION}s)")
-    parser.add_argument("--repeats", type=int, default=5, help="Number of exhaustive repetitions per starting pose per ISO 18646-2 (default: 5)")
+    parser.add_argument("--dist-tol", type=float, default=None, help="Docking positioning tolerance (m)")
+    parser.add_argument("--angle-tol", type=float, default=None, help="Docking orientation tolerance (rad)")
+    parser.add_argument("--dwell-time", type=float, default=None, help="Required stationary dwell time at dock (s)")
+    parser.add_argument("--max-time", type=float, default=None, help="Maximum duration ceiling (s)")
+    parser.add_argument("--repeats", type=int, default=None, help="Number of repetitions per starting pose per ISO 18646-2")
+    parser.add_argument("--speed-scale", type=float, default=None, help="Override kinematics.speed_scale from config.json (clamped to [0.2, 1.0])")
     args = parser.parse_args()
 
-    use_gazebo = args.gazebo and not args.sim
+    if args.gazebo and args.sim:
+        raise ValueError("Cannot specify both --gazebo and --sim simultaneously.")
+
     run_batch_benchmark(
         weights_path=args.weights,
         output_dir=args.outdir,
-        use_gazebo=use_gazebo,
+        use_gazebo=bool(args.gazebo),
         suite=args.suite,
         dist_tol=args.dist_tol,
         angle_tol=args.angle_tol,
         dwell_time=args.dwell_time,
         max_duration=args.max_time,
-        repeats=args.repeats
+        repeats=args.repeats,
+        speed_scale=args.speed_scale,
     )

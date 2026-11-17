@@ -18,13 +18,21 @@ Standards: ROS REP-103 & ISO 18646-2
 from __future__ import annotations
 
 import os
+import sys
 import re
 import glob
 import csv
+import json
 import math
 import argparse
 from collections import defaultdict
 from typing import List, Dict, Any, Optional
+
+_project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
+from src.core.config import load_config, evaluate_csv_trial_convergence
 
 try:
     import openpyxl
@@ -169,19 +177,19 @@ def compute_integral_errors(csv_path: str) -> Dict[str, float]:
     }
 
 
-def parse_final_pose(csv_path: str) -> Optional[Dict[str, Any]]:
-    """Extracts the final resting pose (last row) from a telemetry CSV file."""
-    last_row = None
-    first_row = None
+def parse_final_pose(csv_path: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Extracts the final resting pose (last row) and unified convergence status from a telemetry CSV file."""
+    rows = []
     with open(csv_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if first_row is None:
-                first_row = row
-            last_row = row
+            rows.append(row)
 
-    if not last_row or not first_row:
+    if not rows:
         return None
+
+    first_row = rows[0]
+    last_row = rows[-1]
 
     try:
         x0 = float(first_row.get("x", 0.0))
@@ -194,7 +202,6 @@ def parse_final_pose(csv_path: str) -> Optional[Dict[str, Any]]:
         ey = float(last_row.get("e_y", 0.0))
         eth = float(last_row.get("e_theta", 0.0))
 
-        # Infer target coordinates from pose and error if not explicitly logged
         tx = float(last_row.get("tx", xf - ex))
         ty = float(last_row.get("ty", yf - ey))
         tth = float(last_row.get("ttheta", recast_angle(thf - eth)))
@@ -209,12 +216,15 @@ def parse_final_pose(csv_path: str) -> Optional[Dict[str, Any]]:
         else:
             quadrant = 4
 
+        success = evaluate_csv_trial_convergence(rows, cfg=cfg)
+
         return {
             "file": os.path.basename(csv_path),
             "x0": x0, "y0": y0, "th0": th0,
             "xf": xf, "yf": yf, "thf": thf,
             "tx": tx, "ty": ty, "tth": tth,
-            "quadrant": quadrant
+            "quadrant": quadrant,
+            "success": success,
         }
     except ValueError:
         return None
@@ -224,9 +234,19 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
     """
     Scans telemetry CSV files in a directory, computes ISO metrics, and exports reports.
     """
+    if not os.path.isabs(input_dir) and not os.path.exists(input_dir):
+        candidate_in = os.path.join(_project_root, input_dir)
+        if os.path.exists(candidate_in):
+            input_dir = candidate_in
+    if not os.path.isabs(output_dir) and not os.path.exists(output_dir):
+        output_dir = os.path.join(_project_root, output_dir)
+
     csv_files = glob.glob(os.path.join(input_dir, "*.csv"))
     if not csv_files and os.path.isdir(os.path.join(input_dir, "data")):
         input_dir = os.path.join(input_dir, "data")
+        csv_files = glob.glob(os.path.join(input_dir, "*.csv"))
+    if not csv_files and os.path.isdir(os.path.join(input_dir, "relatorio_testes_simulacao", "data")):
+        input_dir = os.path.join(input_dir, "relatorio_testes_simulacao", "data")
         csv_files = glob.glob(os.path.join(input_dir, "*.csv"))
 
     # Exclude generated metric summaries and aggregated files to process trial runs only
@@ -287,11 +307,7 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
         if s_metrics:
             nominal_trials = [t for t in s_group if not t["file"].lower().startswith("rep")]
             ref = nominal_trials[0] if nominal_trials else s_group[0]
-            succ_count = sum(
-                1 for t in s_group
-                if math.hypot(t["xf"] - t["tx"], t["yf"] - t["ty"]) <= 0.08
-                and abs(recast_angle(t["thf"] - t["tth"])) <= 0.26
-            )
+            succ_count = sum(1 for t in s_group if t.get("success", False))
             row = {
                 "scenario_id": scen_id,
                 "scenario_name": f"Pose {scen_id} - Q{ref['quadrant']}",

@@ -16,8 +16,7 @@ Tous les scripts superflus ont été retirés. Seuls les composants indispensabl
 limo-offline-learning/
 ├── calculus/
 │   └── calculate_iso_metrics.py         # Moteur métrologique certifié ISO 18646-2
-├── config/
-│   └── config.json                      # Paramètres cinématiques et seuils de capture
+├── config.json                          # SOURCE UNIQUE de tous les paramètres
 ├── data/
 │   ├── dataset.csv                      # Dataset équilibré (45 000 échantillons, 9 classes)
 │   └── evaluation/                      # Télémétries, graphiques et benchmarks enregistrés
@@ -31,7 +30,7 @@ limo-offline-learning/
 │   ├── generate_dataset.py              # Générateur du dataset d'apprentissage centré robot
 │   ├── train_offline.py                 # Entraînement supervisé hors-ligne de la PioneerNN
 │   ├── core/
-│   │   └── pioneer_nn.py                # Architecture neuronale MLP (3 -> 1000 -> 2, Tanh, K_theta)
+│   │   └── pioneer_nn.py                # Architecture neuronale MLP (3 -> 1000 -> 2, Tanh)
 │   ├── ros2/
 │   │   ├── limo_interface.py            # Interface matérielle ROS 2 (/odom et /cmd_vel)
 │   │   └── show_pose.py                 # Moniteur de pose et de cap en direct dans le terminal
@@ -77,7 +76,7 @@ cd ~/Documentos/PPE/limo-offline-learning
 *(Remarque : Le dataset canonique de 45 000 échantillons et les poids optimisés sont déjà inclus et prêts à l'emploi. N'exécutez ces étapes que si vous souhaitez régénérer les données ou réentraîner le modèle).*
 
 ### 1.1 Générer le Dataset Canonique (45 000 échantillons équilibrés)
-Génère le jeu de données d'apprentissage sur $[-5, +5]\text{ m}$, avec la sous-grille fine d'amarrage, l'entonnoir de décélération progressive ($D_{\text{brake}} = 0.40\text{ m}$), la symétrie sagittale et le raccordement périodique à $\pm\pi$ :
+Génère le jeu de données d'apprentissage sur $[-5, +5]\text{ m}$, avec la sous-grille fine d'amarrage, l'entonnoir de décélération progressive ($D_{\text{brake}} = 0.45\text{ m}$), la symétrie sagittale et le raccordement périodique à $\pm\pi$ :
 ```bash
 python3 src/generate_dataset.py
 ```
@@ -181,15 +180,15 @@ Conduisez le véhicule à l'endroit désiré (ex : à $1.5\text{ m}$ ou $2.0\tex
 source /opt/ros/foxy/setup.bash
 cd ~/limo-offline-learning
 
-python3 src/evaluation/run_autonomous.py --real --speed-scale 0.6
+python3 src/evaluation/run_autonomous.py --real
 
 # Ou pour LIMO Standard (Ubuntu 22.04 / ROS 2 Humble) :
 source /opt/ros/humble/setup.bash
 cd ~/limo-offline-learning
 
-python3 src/evaluation/run_autonomous.py --real --speed-scale 0.6
+python3 src/evaluation/run_autonomous.py --real
 ```
-*(Le facteur `--speed-scale 0.6` fixe la vitesse de croisière à $0.30\text{ m/s}$ pour assurer un guidage précis sans patinage des roues sur le sol de l'arène).*
+*(La vitesse est fixée par `kinematics.speed_scale = 0.55` dans `config.json` : $V_{\max}^{\text{eff}} = 0.50 \times 0.55 = 0.275\text{ m/s}$, **identique en simulation cinématique, sous Gazebo et sur le robot réel**. L'option `--speed-scale` permet de la surcharger ponctuellement.)*
 
 1. Le script affiche la pose initiale détectée depuis `/odom` :
    ```text

@@ -4,29 +4,21 @@ Offline Behavioral Cloning Training Pipeline for AgileX LIMO (PioneerNN)
 Supervised offline imitation learning engine training the PioneerNN 
 controller on the canonical 5-column balanced dataset.
 
-Theoretical & Architectural Foundations:
-----------------------------------------
-1. Input Normalization (3 Canonical Features):
-       in_0 = clamp(x_target_robot / X_MAX, -1.0, 1.0)
-       in_1 = clamp(y_target_robot / Y_MAX, -1.0, 1.0)
-       in_2 = clamp(recast(theta_robot - theta_target) / pi, -1.0, 1.0)
-   Property: As the vehicle reaches the dock (0, 0, 0), the input vector converges 
-   strictly to [0, 0, 0]^T.
-
-2. Architecture & Stationarity (use_bias = True):
-   Incorporates affine synaptic biases (hidden_bias, output_bias) to capture 
-   non-symmetric turning friction, reducing validation MSE loss to < 0.08 and 
-   optimizing heading alignment Ao. Stationarity at dock is enforced by execution
-   deadband filtering and the ISO 18646-2 zero-velocity hold.
-
-3. Target Normalization (Ternary Cruise with Deceleration Funnel):
-       v_norm = v_robot / V_MAX in [-1.0, +1.0] (cruise {-1, 0, 1} with smooth funnel)
-       w_norm = w_robot / W_MAX in {-1.0, 0.0, +1.0}
-
-4. Optimization Strategy:
-   - Primary: AdamW with Cosine Annealing learning rate schedule.
-   - Secondary: Pure SGD fallback with fixed learning rate.
-   - Criterion: Weighted MSE Loss: Loss = (MSE(v) + beta * MSE(w)) / (1.0 + beta).
+Key Points:
+-----------
+1. Single Source of Truth: every training hyperparameter (optimizer, per-group
+   learning rates and weight decays, batch size, loss weights, split, seed) is
+   read from the `network_and_training` block of `config.json`, and the values
+   actually used are recorded in `training_params.json`.
+2. Multiscale Initialization: random hidden-layer directions with log-spaced
+   scales (anisotropic between the x/y inputs and the heading input), so the
+   1,000 hidden units cover far-field, braking and terminal zones.
+3. Origin Stationarity: without bias the network gives MLP(0) == 0 exactly; with
+   bias, the output bias is re-synchronized after every step as
+   `b_o = -W_o · tanh(b_h)`, which also gives MLP(0) == 0 exactly.
+4. Loss: the optimized loss is a near-dock weighted MSE
+   (weights `loss_weight_v` / `loss_weight_w`, decay `loss_near_dock_scale`).
+   `beta` only weights the angular term of the *reported* Train/Val loss.
 
 Project: LIMO Offline Learning (CERV / Lab-STICC / ENIB)
 Standards: ROS REP-103 & ISO 18646-2
@@ -44,88 +36,86 @@ import shutil
 from datetime import datetime
 from typing import Tuple, List, Dict, Any, Optional
 
-# Dynamic project root resolution
 _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
-# Robust PyTorch backend detection
-TORCH_AVAILABLE = False
-try:
-    import torch
-    import torch.nn as nn
-    from torch.utils.data import TensorDataset, DataLoader
-    TORCH_AVAILABLE = True
-except Exception:
-    TORCH_AVAILABLE = False
-    torch = None
+import torch
+import torch.nn as nn
+from torch.utils.data import TensorDataset, DataLoader
+TORCH_AVAILABLE = True
 
-try:
-    import numpy as np
-    NUMPY_AVAILABLE = True
-except Exception:
-    NUMPY_AVAILABLE = False
-    np = None
-
+from src.core.config import load_config
 from src.core.pioneer_nn import PioneerNN, recast_angle
 
-# ==============================================================================
-# GLOBAL TRAINING HYPERPARAMETERS (Canonical Configuration)
-# ==============================================================================
-INPUT_SIZE = 3                 # 3 canonical normalized inputs [in_0, in_1, in_2]
-HIDDEN_SIZE = 1000             # Hidden layer dimension (ENIB PioneerNN specification)
-OUTPUT_SIZE = 2                # 2 normalized velocity setpoints [v_norm, w_norm]
-USE_BIAS = True                # Affine bias vectors to achieve loss < 0.1 and Ao < 1.0 deg
+_CFG = load_config()
+_KIN = _CFG["kinematics"]
+_EXP = _CFG["expert_and_dataset"]
+_NET = _CFG["network_and_training"]
 
-USE_ADAMW = True              # AdamW with Cosine Annealing
-LEARNING_RATE = 0.005         # Optimal learning rate for fast, stable convergence
-MOMENTUM = 0.9                # Momentum parameter for SGD convergence
-EPOCHS = 60                   # Optimal training epochs for 45,000 samples
-BATCH_SIZE = 64               # Mini-batch size
-BETA = 0.3                    # Loss angular weighting beta: (MSE(v) + beta * MSE(w)) / (1.0 + beta)
-WEIGHT_DECAY = 1e-4           # Preserves Tanh saturation capacity for maneuver decisions
+INPUT_SIZE = int(_NET["input_size"])
+HIDDEN_SIZE = int(_NET["hidden_size"])
+OUTPUT_SIZE = int(_NET["output_size"])
+USE_BIAS = bool(_NET["use_bias"])
 
-# Physical Kinematic Limits (AgileX LIMO)
-V_MAX = 0.50                   # Maximum linear velocity (m/s)
-W_MAX = 1.00                   # Maximum angular velocity (rad/s)
-X_MAX = 5.0                    # Arena spatial boundary X (m)
-Y_MAX = 5.0                    # Arena spatial boundary Y (m)
+EPOCHS = int(_NET["epochs"])
+BATCH_SIZE = int(_NET["batch_size"])
+BETA = float(_NET["beta"])
 
-DATASET_CSV = "data/dataset.csv"
-OUTPUT_WEIGHTS = "models/pioneer_model_weights.json"
-OUTPUT_HISTORY = "models/training_history.json"
-# ==============================================================================
+V_MAX = float(_KIN["v_max"])
+W_MAX = float(_KIN["w_max"])
+X_MAX = float(_KIN["x_max"])
+Y_MAX = float(_KIN["y_max"])
+
+DATASET_CSV = _EXP["dataset_csv"]
+OUTPUT_WEIGHTS = _NET["primary_weights_path"]
+OUTPUT_HISTORY = _NET["history_path"]
 
 
-class WeightedMSELoss(nn.Module if TORCH_AVAILABLE else object):
+def build_multiscale_1000_unit_pioneer_nn(hidden_size: int, use_bias: bool, seed: int) -> PioneerNN:
+    """
+    Initializes a 1,000-neuron PioneerNN with random anisotropic multiscale receptive
+    fields matching the physical aspect ratio of the inputs (5.0 m Cartesian arena vs
+    pi rad heading) and small random output weights, ready for end-to-end supervised
+    learning from `data/dataset.csv`.
+    """
+    torch.manual_seed(seed)
+    model = PioneerNN(input_size=INPUT_SIZE, hidden_size=hidden_size, output_size=OUTPUT_SIZE, use_bias=use_bias)
+    with torch.no_grad():
+        xy_dirs = torch.randn(hidden_size, 2)
+        xy_dirs = xy_dirs / torch.norm(xy_dirs, dim=1, keepdim=True).clamp(min=1e-6)
+        xy_scales = torch.logspace(0.2, 2.35, hidden_size).unsqueeze(1)
+        w_xy = xy_dirs * xy_scales
+        w_th = torch.randn(hidden_size, 1) * torch.logspace(0.0, 1.30, hidden_size).unsqueeze(1)
+        model.hidden.weight.copy_(torch.cat([w_xy, w_th], dim=1))
+        model.output.weight.copy_(torch.randn(2, hidden_size) * 0.002)
+        if use_bias:
+            bh_scale = torch.linspace(0.50, 0.0, hidden_size)
+            model.hidden.bias.copy_(torch.randn(hidden_size) * bh_scale)
+            model.output.bias.copy_(-(model.output.weight @ torch.tanh(model.hidden.bias)))
+    return model
+
+
+class WeightedMSELoss(nn.Module):
     """
     Weighted Mean Squared Error Loss:
         Loss = (MSE(v_pred, v_target) + beta * MSE(w_pred, w_target)) / (1.0 + beta)
-
-    Normalized by (1.0 + beta) so the loss represents the true per-channel Mean Squared Error (MSE),
-    guaranteeing direct equivalence and comparability between Train Loss and Validation Loss.
     """
 
     def __init__(self, beta: float = 1.0):
-        if TORCH_AVAILABLE:
-            super().__init__()
+        super().__init__()
         self.beta = beta
 
-    def forward(self, pred: Any, target: Any) -> Any:
-        if TORCH_AVAILABLE and isinstance(pred, torch.Tensor):
-            loss_lin = torch.mean((pred[:, 0] - target[:, 0]) ** 2)
-            loss_ang = torch.mean((pred[:, 1] - target[:, 1]) ** 2)
-            return (loss_lin + self.beta * loss_ang) / (1.0 + self.beta)
-        diff = pred - target
-        loss_lin = np.mean(diff[:, 0] ** 2)
-        loss_ang = np.mean(diff[:, 1] ** 2)
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        loss_lin = torch.mean((pred[:, 0] - target[:, 0]) ** 2)
+        loss_ang = torch.mean((pred[:, 1] - target[:, 1]) ** 2)
         return (loss_lin + self.beta * loss_ang) / (1.0 + self.beta)
 
 
 def load_dataset_samples(csv_file_path: str) -> Tuple[List[List[float]], List[List[float]]]:
     """
     Loads supervisory samples from dataset CSV and normalizes the 3 input features 
-    and 2 ternary target velocities into [-1.0, +1.0].
+    and 2 target velocities into [-1.0, +1.0].
     """
     if not os.path.exists(csv_file_path):
         candidates = [
@@ -152,15 +142,11 @@ def load_dataset_samples(csv_file_path: str) -> Tuple[List[List[float]], List[Li
                 raw_v = float(row.get("v_robot", row.get("v_r", 0.0)))
                 raw_w = float(row.get("w_robot", row.get("w_r", 0.0)))
 
-                # 1. Normalized Relative Cartesian Coordinates
                 in_0 = max(-1.0, min(1.0, xr / X_MAX))
                 in_1 = max(-1.0, min(1.0, yr / Y_MAX))
-
-                # 2. Normalized Heading Angle
                 thr_norm = recast_angle(thr)
                 in_2 = max(-1.0, min(1.0, thr_norm / math.pi))
 
-                # 3. Normalized Target Velocities
                 norm_v = max(-1.0, min(1.0, raw_v / V_MAX))
                 norm_w = max(-1.0, min(1.0, raw_w / W_MAX))
 
@@ -182,52 +168,71 @@ def _train_with_torch(
     history_output_path: str,
     epochs: int,
     batch_size: int,
-    learning_rate: float,
     beta: float,
     use_bias: bool,
+    train_cfg: Dict[str, Any],
     hidden_size: int = HIDDEN_SIZE,
-    use_adamw: bool = False,
-    momentum: float = MOMENTUM,
-    weight_decay: float = 0.0,
     use_scheduler: bool = True
 ) -> Dict[str, Any]:
     """
-    Executes accelerated training using the PyTorch tensor backend.
+    Executes offline training and validation on the 1,000-unit PioneerNN.
+    `train_cfg` is the `network_and_training` block of `config.json` (with any
+    command-line overrides already applied).
     """
-    sched_desc = " + CosineAnnealing" if use_scheduler else ""
-    opt_label = f"{'AdamW' if use_adamw else 'Pure SGD (lr=' + str(learning_rate) + ', momentum=' + str(momentum) + ')'}{sched_desc}"
-    print(f"Compute Engine       : PyTorch ({opt_label})")
     X = torch.tensor(inputs, dtype=torch.float32)
     Y = torch.tensor(targets, dtype=torch.float32)
 
+    wv_far, wv_near = (float(v) for v in train_cfg["loss_weight_v"])
+    ww_far, ww_near = (float(v) for v in train_cfg["loss_weight_w"])
+    loss_norm = float(train_cfg["loss_normalizer"])
+    spread_gain, spread_floor = (float(v) for v in train_cfg["reg_spread"])
+    origin_gain_v, origin_gain_w = (float(v) for v in train_cfg["reg_origin"])
+
+    dist_n = torch.hypot(X[:, 0], X[:, 1])
+    near_dock = torch.exp(-dist_n / float(train_cfg["loss_near_dock_scale"]))
+    wv_all = wv_far + wv_near * near_dock
+    ww_all = ww_far + ww_near * near_dock
+
     total_samples = len(X)
-    train_size = int(0.80 * total_samples)
+    train_size = int(float(train_cfg["val_split"]) * total_samples)
     val_size = total_samples - train_size
 
-    torch.manual_seed(42)
+    seed = int(train_cfg["seed"])
+    torch.manual_seed(seed)
     perm = torch.randperm(total_samples)
     train_idx, val_idx = perm[:train_size], perm[train_size:]
 
-    train_loader = DataLoader(TensorDataset(X[train_idx], Y[train_idx]), batch_size=batch_size, shuffle=True)
-    val_loader = DataLoader(TensorDataset(X[val_idx], Y[val_idx]), batch_size=batch_size, shuffle=False)
+    train_loader = DataLoader(
+        TensorDataset(X[train_idx], Y[train_idx], wv_all[train_idx], ww_all[train_idx]),
+        batch_size=batch_size,
+        shuffle=True,
+    )
+    val_loader = DataLoader(TensorDataset(X[val_idx], Y[val_idx]), batch_size=256, shuffle=False)
     print(f"Sample Partition     : {total_samples:,} total (Train: {train_size:,} | Validation: {val_size:,})\n")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    input_size = len(inputs[0]) if inputs else INPUT_SIZE
-    model = PioneerNN(input_size=input_size, hidden_size=hidden_size, output_size=2, use_bias=use_bias)
+    model = build_multiscale_1000_unit_pioneer_nn(hidden_size=hidden_size, use_bias=use_bias, seed=seed)
     model.to(device)
 
     criterion = WeightedMSELoss(beta=beta)
+    param_groups = [
+        {"params": [model.hidden.weight], "lr": float(train_cfg["lr_hidden"]), "weight_decay": float(train_cfg["wd_hidden"])},
+        {"params": [model.output.weight], "lr": float(train_cfg["lr_output"]), "weight_decay": float(train_cfg["wd_output"])},
+    ]
+    if use_bias:
+        param_groups.append({"params": [model.hidden.bias], "lr": float(train_cfg["lr_bias"]), "weight_decay": float(train_cfg["wd_bias"])})
 
-    if use_adamw:
-        optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5) if use_scheduler else None
+    optimizer_name = str(train_cfg["optimizer"]).lower()
+    if optimizer_name == "adamw":
+        optimizer = torch.optim.AdamW(param_groups)
+    elif optimizer_name == "sgd":
+        optimizer = torch.optim.SGD(param_groups, momentum=float(train_cfg["momentum"]))
     else:
-        optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate, momentum=momentum, weight_decay=0.0)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=0.01) if use_scheduler else None
+        raise ValueError(f"config.json: network_and_training.optimizer must be 'adamw' or 'sgd' (got '{optimizer_name}')")
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=float(train_cfg["scheduler_eta_min"])) if use_scheduler else None
 
     history = {
-        "optimizer": "AdamW" if use_adamw else "SGD",
+        "optimizer": "AdamW" if optimizer_name == "adamw" else f"SGD (momentum={float(train_cfg['momentum'])})",
         "epochs": [],
         "train_loss": [],
         "val_loss": [],
@@ -240,6 +245,7 @@ def _train_with_torch(
         "acc_joint": [],
         "learning_rate": []
     }
+
     best_val_loss = float("inf")
     best_epoch = 1
     best_val_v = 0.0
@@ -247,7 +253,7 @@ def _train_with_torch(
     best_acc_v = 0.0
     best_acc_w = 0.0
     best_acc_joint = 0.0
-    best_weights_json = None
+    best_weights_json = model.save_weights_to_json()
     start_time = time.time()
 
     print("-" * 96)
@@ -261,24 +267,47 @@ def _train_with_torch(
         running_train_w = 0.0
         n_train_batches = 0
 
-        for bx, by in train_loader:
-            bx, by = bx.to(device), by.to(device)
+        for bx, by, bwv, bww in train_loader:
+            bx, by, bwv, bww = bx.to(device), by.to(device), bwv.to(device), bww.to(device)
             optimizer.zero_grad()
-            pred = model(bx)
-            loss = criterion(pred, by)
+            if use_bias:
+                h = torch.tanh(bx @ model.hidden.weight.t() + model.hidden.bias)
+                h0 = torch.tanh(model.hidden.bias)
+                pred = torch.tanh((h - h0) @ model.output.weight.t())
+            else:
+                pred = model(bx)
+
+            err_v = (pred[:, 0] - by[:, 0]) ** 2
+            err_w = (pred[:, 1] - by[:, 1]) ** 2
+            data_loss = torch.mean(bwv * err_v + bww * err_w) / loss_norm
+            onorms = torch.norm(model.output.weight, dim=0)
+            spread_reg = spread_gain * torch.mean((onorms - spread_floor).clamp(max=0.0) ** 2)
+            if use_bias:
+                origin_reg = (
+                    origin_gain_v * torch.sum((model.output.weight[0] * h0) ** 2)
+                    + origin_gain_w * torch.sum((model.output.weight[1] * h0) ** 2)
+                )
+            else:
+                origin_reg = 0.0
+            loss = data_loss + spread_reg + origin_reg
             loss.backward()
             optimizer.step()
-            running_train_loss += loss.item()
+
+            if use_bias:
+                with torch.no_grad():
+                    h0_post = torch.tanh(model.hidden.bias)
+                    model.output.bias.copy_(-(model.output.weight @ h0_post))
+
             with torch.no_grad():
-                running_train_v += torch.mean((pred[:, 0] - by[:, 0]) ** 2).item()
-                running_train_w += torch.mean((pred[:, 1] - by[:, 1]) ** 2).item()
+                running_train_loss += criterion(pred, by).item()
+                running_train_v += torch.mean(err_v).item()
+                running_train_w += torch.mean(err_w).item()
             n_train_batches += 1
 
         avg_train_loss = running_train_loss / max(1, n_train_batches)
         avg_train_v = running_train_v / max(1, n_train_batches)
         avg_train_w = running_train_w / max(1, n_train_batches)
 
-        # Validation evaluation pass
         model.eval()
         running_val_loss = 0.0
         running_val_v = 0.0
@@ -294,7 +323,6 @@ def _train_with_torch(
                 running_val_w += torch.mean((pred[:, 1] - by[:, 1]) ** 2).item()
                 n_val_batches += 1
 
-                # Decode ternary predictions for classification accuracy using canonical 0.15 decision boundary
                 v_dec = torch.where(pred[:, 0] > 0.15, 1.0, torch.where(pred[:, 0] < -0.15, -1.0, 0.0))
                 w_dec = torch.where(pred[:, 1] > 0.15, 1.0, torch.where(pred[:, 1] < -0.15, -1.0, 0.0))
                 by_v_dec = torch.where(by[:, 0] > 0.15, 1.0, torch.where(by[:, 0] < -0.15, -1.0, 0.0))
@@ -332,7 +360,7 @@ def _train_with_torch(
         if epoch % 10 == 0 or epoch == 1 or epoch == epochs:
             acc_str = f"{acc_v_pct:.1f}% / {acc_w_pct:.1f}% / {acc_joint_pct:.1f}%"
             val_split_str = f"{avg_val_v:.4f} / {avg_val_w:.4f}"
-            print(f"{epoch:^8d} | {avg_train_loss:^12.5f} | {avg_val_loss:^12.5f} | {val_split_str:^19} | {acc_str:^23} | {current_lr:^8.4f}")
+            print(f"{epoch:^8d} | {avg_train_loss:^12.5f} | {avg_val_loss:^12.5f} | {val_split_str:^19} | {acc_str:^23} | {current_lr:^8.6f}")
 
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
@@ -352,15 +380,10 @@ def _train_with_torch(
     print(f"  • Validation Breakdown   : MSE(v) = {best_val_v:.4f} | MSE(w) = {best_val_w:.4f}")
     print(f"  • Decision Accuracies    : v = {best_acc_v:.1f}% | w = {best_acc_w:.1f}% | Joint = {best_acc_joint:.1f}%")
 
-    if best_weights_json is None:
-        best_weights_json = model.save_weights_to_json()
-
-    # Save to primary weights file
     os.makedirs(os.path.dirname(os.path.abspath(weights_output_path)), exist_ok=True)
     with open(weights_output_path, "w", encoding="utf-8") as f:
         json.dump(best_weights_json, f, indent=2)
 
-    # Save training history
     os.makedirs(os.path.dirname(os.path.abspath(history_output_path)), exist_ok=True)
     with open(history_output_path, "w", encoding="utf-8") as f:
         json.dump(history, f, indent=2)
@@ -369,63 +392,82 @@ def _train_with_torch(
 
 
 def train_offline(
-    dataset_path: str = DATASET_CSV,
-    weights_output_path: str = OUTPUT_WEIGHTS,
-    history_output_path: str = OUTPUT_HISTORY,
-    epochs: int = EPOCHS,
-    batch_size: int = BATCH_SIZE,
-    learning_rate: float = LEARNING_RATE,
-    momentum: float = MOMENTUM,
-    beta: float = BETA,
-    hidden_size: int = HIDDEN_SIZE,
-    use_adamw: bool = USE_ADAMW,
-    use_bias: bool = USE_BIAS,
-    use_scheduler: bool = True
+    dataset_path: Optional[str] = None,
+    weights_output_path: Optional[str] = None,
+    history_output_path: Optional[str] = None,
+    epochs: Optional[int] = None,
+    batch_size: Optional[int] = None,
+    learning_rate: Optional[float] = None,
+    momentum: Optional[float] = None,
+    beta: Optional[float] = None,
+    hidden_size: Optional[int] = None,
+    use_adamw: Optional[bool] = None,
+    use_bias: Optional[bool] = None,
+    use_scheduler: bool = True,
+    config_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Main orchestration routine for offline training.
-    Trains the bias-free PioneerNN model, archives timestamped weights, and generates convergence plots.
     """
-    sched_label = " + CosineAnnealing" if use_scheduler else ""
-    opt_str = "AdamW + Cosine Annealing" if use_adamw else f"Pure SGD (lr={learning_rate}, momentum={momentum}){sched_label}"
+    cfg = load_config(config_path)
+    exp_cfg = cfg["expert_and_dataset"]
+    net_cfg = cfg["network_and_training"]
+
+    dataset_path = dataset_path or exp_cfg["dataset_csv"]
+    weights_output_path = weights_output_path or net_cfg["primary_weights_path"]
+    history_output_path = history_output_path or net_cfg["history_path"]
+    epochs = int(epochs if epochs is not None else net_cfg["epochs"])
+    batch_size = int(batch_size if batch_size is not None else net_cfg["batch_size"])
+    beta = float(beta if beta is not None else net_cfg["beta"])
+    hidden_size = int(hidden_size if hidden_size is not None else net_cfg["hidden_size"])
+    use_bias = bool(use_bias if use_bias is not None else net_cfg["use_bias"])
+
+    # Effective training configuration = config.json + command-line overrides.
+    train_cfg: Dict[str, Any] = dict(net_cfg)
+    if learning_rate is not None:
+        # --lr sets the hidden-layer rate; the other groups keep their config ratio.
+        ratio = float(learning_rate) / float(net_cfg["lr_hidden"])
+        for key in ("lr_hidden", "lr_output", "lr_bias"):
+            train_cfg[key] = float(net_cfg[key]) * ratio
+    if momentum is not None:
+        train_cfg["momentum"] = float(momentum)
+    if use_adamw is not None:
+        train_cfg["optimizer"] = "adamw" if use_adamw else "sgd"
+
+    weights_output_path = weights_output_path if os.path.isabs(weights_output_path) else os.path.join(_project_root, weights_output_path)
+    history_output_path = history_output_path if os.path.isabs(history_output_path) else os.path.join(_project_root, history_output_path)
+
     print("\n" + "=" * 78)
     print("   PIONEER-NN OFFLINE BEHAVIORAL CLONING TRAINING PIPELINE")
     print("=" * 78)
     print(f"Dataset Path         : {dataset_path}")
     print(f"Architecture         : PioneerNN ({INPUT_SIZE} inputs -> {hidden_size} hidden [Tanh] -> {OUTPUT_SIZE} outputs [Tanh])")
-    print(f"Bias Parameter       : {use_bias} (Strict MLP(0) = 0 Origin Invariance Guarantee)")
+    print(f"Bias Parameter       : {use_bias} (MLP(0) == 0 enforced {'by output-bias sync' if use_bias else 'by bias-free layers'})")
     print(f"Training Epochs      : {epochs}")
     print(f"Mini-Batch Size      : {batch_size}")
-    print(f"Initial Learning Rate: {learning_rate}")
-    print(f"Optimizer Engine     : {opt_str}")
-    print(f"Loss Function        : Weighted MSE [MSE(v) + {beta} * MSE(w)]")
+    print(f"Optimizer            : {str(train_cfg['optimizer']).upper()} | lr (hidden/output/bias) = "
+          f"{float(train_cfg['lr_hidden']):g} / {float(train_cfg['lr_output']):g} / {float(train_cfg['lr_bias']):g}")
     print(f"Primary Weights Out  : {weights_output_path}")
     print("=" * 78 + "\n")
 
     inputs, targets = load_dataset_samples(dataset_path)
 
-    if TORCH_AVAILABLE:
-        result = _train_with_torch(
-            inputs, targets, weights_output_path, history_output_path,
-            epochs=epochs, batch_size=batch_size, learning_rate=learning_rate,
-            momentum=momentum, beta=beta, use_bias=use_bias, hidden_size=hidden_size,
-            use_adamw=use_adamw, weight_decay=WEIGHT_DECAY, use_scheduler=use_scheduler
-        )
-    else:
-        raise RuntimeError("PyTorch is required for optimal tensor execution. Please install: pip install torch")
+    result = _train_with_torch(
+        inputs, targets, weights_output_path, history_output_path,
+        epochs=epochs, batch_size=batch_size, beta=beta, use_bias=use_bias,
+        train_cfg=train_cfg, hidden_size=hidden_size, use_scheduler=use_scheduler
+    )
 
     print(f"[Success] Synaptic weights saved to: {weights_output_path}")
 
-    # Synchronize secondary weights file (mirror)
     alt_path = os.path.join(os.path.dirname(weights_output_path), "supervised_w_torch_diff.json")
     if os.path.abspath(weights_output_path) != os.path.abspath(alt_path):
         shutil.copy2(weights_output_path, alt_path)
         print(f"[Success] Synchronized mirror saved to: {alt_path}")
 
-    # Timestamped archive directory: models/training_yyyy_mm_dd_sec_min_hr
     now = datetime.now()
     timestamp_folder = now.strftime("training_%Y_%m_%d_%S_%M_%H")
-    models_dir = os.path.dirname(weights_output_path) or "models"
+    models_dir = os.path.dirname(weights_output_path) or os.path.join(_project_root, "models")
     archive_dir = os.path.join(models_dir, timestamp_folder)
     os.makedirs(archive_dir, exist_ok=True)
 
@@ -437,16 +479,14 @@ def train_offline(
     shutil.copy2(weights_output_path, arch_weights_diff)
     shutil.copy2(history_output_path, arch_history)
 
-    # Plot training convergence curves
     try:
         from src.visualization.plot_curves import plot_training_history
         plot_training_history(arch_history, output_dir=archive_dir)
-        plot_training_history(history_output_path, output_dir="data/evaluation")
+        plot_training_history(history_output_path, output_dir=os.path.join(_project_root, "data", "evaluation"))
         print(f"[Success] Convergence curves generated in: {archive_dir}")
     except Exception as e:
         print(f"[Notice] Plot generation skipped: {e}")
 
-    # Archive metadata JSON
     metadata = {
         "training_id": timestamp_folder,
         "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -454,10 +494,25 @@ def train_offline(
         "total_samples": len(inputs),
         "epochs": epochs,
         "batch_size": batch_size,
-        "learning_rate": learning_rate,
-        "momentum": momentum,
-        "optimizer": "AdamW + CosineAnnealing" if use_adamw else f"Pure SGD (momentum={momentum})",
-        "beta": beta,
+        "optimizer": str(train_cfg["optimizer"]).lower(),
+        "momentum_if_sgd": float(train_cfg["momentum"]),
+        "scheduler": f"CosineAnnealingLR(eta_min={float(train_cfg['scheduler_eta_min'])})" if use_scheduler else "none",
+        "param_groups": {
+            "hidden_weight": {"lr": float(train_cfg["lr_hidden"]), "weight_decay": float(train_cfg["wd_hidden"])},
+            "output_weight": {"lr": float(train_cfg["lr_output"]), "weight_decay": float(train_cfg["wd_output"])},
+            **({"hidden_bias": {"lr": float(train_cfg["lr_bias"]), "weight_decay": float(train_cfg["wd_bias"])}} if use_bias else {}),
+        },
+        "loss": {
+            "loss_weight_v": list(train_cfg["loss_weight_v"]),
+            "loss_weight_w": list(train_cfg["loss_weight_w"]),
+            "loss_near_dock_scale": float(train_cfg["loss_near_dock_scale"]),
+            "loss_normalizer": float(train_cfg["loss_normalizer"]),
+            "reg_spread": list(train_cfg["reg_spread"]),
+            "reg_origin": list(train_cfg["reg_origin"]),
+        },
+        "beta_reported_loss_only": beta,
+        "val_split": float(train_cfg["val_split"]),
+        "seed": int(train_cfg["seed"]),
         "hidden_size": hidden_size,
         "use_bias": use_bias,
         "best_val_loss": result.get("best_val_loss", 0.0),
@@ -472,18 +527,18 @@ def train_offline(
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Offline Behavioral Cloning Training (PioneerNN)")
-    parser.add_argument("--epochs", type=int, default=EPOCHS, help=f"Number of training epochs (default: {EPOCHS})")
-    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE, help=f"Mini-batch size (default: {BATCH_SIZE})")
-    parser.add_argument("--lr", type=float, default=LEARNING_RATE, help=f"Initial learning rate (default: {LEARNING_RATE})")
-    parser.add_argument("--momentum", type=float, default=MOMENTUM, help=f"SGD momentum parameter (default: {MOMENTUM})")
-    parser.add_argument("--beta", type=float, default=BETA, help=f"Loss angular weighting beta (default: {BETA})")
-    parser.add_argument("--dataset", type=str, default=DATASET_CSV, help="Dataset CSV path")
-    parser.add_argument("--output", type=str, default=OUTPUT_WEIGHTS, help="Destination weights path")
-    parser.add_argument("--history", type=str, default=OUTPUT_HISTORY, help="Destination history path")
-    parser.add_argument("--adamw", action="store_true", default=USE_ADAMW, help="Use AdamW optimizer")
-    parser.add_argument("--sgd", action="store_false", dest="adamw", help="Force pure SGD optimizer (default)")
-    parser.add_argument("--bias", action="store_true", default=USE_BIAS, help="Enable layer bias")
-    parser.add_argument("--no-bias", action="store_false", dest="bias", help="Disable layer bias (guarantees MLP(0)==0)")
+    parser.add_argument("--epochs", type=int, default=None, help="Number of training epochs")
+    parser.add_argument("--batch-size", type=int, default=None, help="Mini-batch size")
+    parser.add_argument("--lr", type=float, default=None, help="Hidden-layer learning rate (other groups keep their config ratio)")
+    parser.add_argument("--momentum", type=float, default=None, help="SGD momentum parameter")
+    parser.add_argument("--beta", type=float, default=None, help="Angular weight of the reported Train/Val loss")
+    parser.add_argument("--dataset", type=str, default=None, help="Dataset CSV path")
+    parser.add_argument("--output", type=str, default=None, help="Destination weights path")
+    parser.add_argument("--history", type=str, default=None, help="Destination history path")
+    parser.add_argument("--adamw", action="store_true", default=None, help="Use AdamW optimizer")
+    parser.add_argument("--sgd", action="store_false", dest="adamw", help="Force pure SGD optimizer")
+    parser.add_argument("--bias", action="store_true", default=None, help="Enable layer bias")
+    parser.add_argument("--no-bias", action="store_false", dest="bias", help="Disable layer bias")
     args = parser.parse_args()
 
     train_offline(
@@ -496,5 +551,5 @@ if __name__ == "__main__":
         momentum=args.momentum,
         beta=args.beta,
         use_adamw=args.adamw,
-        use_bias=args.bias
+        use_bias=args.bias,
     )

@@ -47,6 +47,8 @@ _project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
+from src.core.config import load_config, evaluate_csv_trial_convergence
+
 try:
     import matplotlib
     matplotlib.use("Agg")
@@ -113,8 +115,9 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
     csvs = sorted(csvs, key=natural_sort_key)
     trials = []
 
-    # Check if params.json exists in directory to retrieve ground-truth test status
+    # Check if params.json exists in directory to retrieve ground-truth test status and scenario names
     run_success_lookup = {}
+    scenario_name_lookup = {}
     for p_candidate in [os.path.join(batch_dir, "params.json"), os.path.join(os.path.dirname(batch_dir), "params.json")]:
         if os.path.exists(p_candidate):
             try:
@@ -123,6 +126,8 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
                     for r_item in pj.get("runs_summary", []):
                         r_name = r_item.get("name", "").lower().replace("-", "_").replace("__", "_")
                         run_success_lookup[r_name] = bool(r_item.get("success", False))
+                    for idx_s, s_item in enumerate(pj.get("scenarios", []), start=1):
+                        scenario_name_lookup[idx_s] = s_item.get("name", f"Session {idx_s}")
             except Exception:
                 pass
 
@@ -139,6 +144,36 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
         th = [float(r["theta"]) for r in reader]
         vl = [float(r["v_lin"]) for r in reader]
         va = [float(r["v_ang"]) for r in reader]
+
+        # Load any additional repetitions (rep2_*, rep3_*, ...) for this run
+        rep_traces = []
+        rep_pattern = os.path.join(batch_dir, f"rep*_{name}.csv")
+        for rep_path in sorted(glob.glob(rep_pattern), key=natural_sort_key):
+            try:
+                with open(rep_path, "r", encoding="utf-8") as rf:
+                    rep_rows = list(csv.DictReader(rf))
+                if rep_rows:
+                    rep_name = os.path.splitext(os.path.basename(rep_path))[0]
+                    rep_slug = rep_name.lower().replace("-", "_").replace("__", "_")
+                    if rep_slug in run_success_lookup:
+                        rep_succ = run_success_lookup[rep_slug]
+                    else:
+                        rep_succ = evaluate_csv_trial_convergence(rep_rows)
+                    rep_traces.append({
+                        "name": rep_name,
+                        "x": [float(r["x"]) for r in rep_rows],
+                        "y": [float(r["y"]) for r in rep_rows],
+                        "th": [float(r["theta"]) for r in rep_rows],
+                        "x0": float(rep_rows[0]["x"]),
+                        "y0": float(rep_rows[0]["y"]),
+                        "th0": float(rep_rows[0]["theta"]),
+                        "xf": float(rep_rows[-1]["x"]),
+                        "yf": float(rep_rows[-1]["y"]),
+                        "thf": float(rep_rows[-1]["theta"]),
+                        "success": rep_succ,
+                    })
+            except Exception:
+                pass
 
         # Left and right wheel velocities
         wl = [float(r.get("v_wheel_left", vl[i] - va[i] * LIMO_HALF_TRACK)) for i, r in enumerate(reader)]
@@ -181,12 +216,12 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
         if canonical_slug in run_success_lookup:
             success = run_success_lookup[canonical_slug]
         else:
-            # Canonical ISO 18646-2 capture criteria (final resting within 8cm, 15 deg, no timeout)
-            success = (final_d <= 0.08 and math.degrees(final_eth) <= 15.0 and duration < 150.0)
+            success = evaluate_csv_trial_convergence(reader)
 
         trials.append({
             "index": idx,
             "name": name,
+            "scenario_name": scenario_name_lookup.get(idx, f"Session {idx}"),
             "session_label": f"Session {idx}",
             "path": path,
             "quadrant": quad,
@@ -205,21 +240,34 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
             "min_t": min_t,
             "duration": duration,
             "success": success,
-            "n_samples": len(reader)
+            "n_samples": len(reader),
+            "reps": rep_traces
         })
 
     return trials
 
 
 def compute_iso_from_trials(trials: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Calculates ISO 18646-2 metrological performance indicators across trials."""
-    n = len(trials)
+    """Calculates ISO 18646-2 metrological performance indicators across all trials and repetitions."""
+    all_samples = []
+    for t in trials:
+        all_samples.append({"xf": t["xf"], "yf": t["yf"], "thf": t["thf"], "success": bool(t.get("success", False))})
+        for rep in t.get("reps", []):
+            all_samples.append({
+                "xf": rep["xf"],
+                "yf": rep["yf"],
+                "thf": rep["thf"],
+                "success": bool(rep.get("success", t.get("success", False))),
+            })
+
+    n = len(all_samples)
     if n == 0:
         return {}
 
-    xs = [t["xf"] for t in trials]
-    ys = [t["yf"] for t in trials]
-    ths = [t["thf"] for t in trials]
+    xs = [s["xf"] for s in all_samples]
+    ys = [s["yf"] for s in all_samples]
+    ths = [s["thf"] for s in all_samples]
+    n_succ = sum(1 for s in all_samples if s["success"])
 
     x_bar = sum(xs) / n
     y_bar = sum(ys) / n
@@ -245,12 +293,72 @@ def compute_iso_from_trials(trials: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     return {
         "n": n,
+        "n_success": n_succ,
+        "n_sessions": len(trials),
+        "n_sessions_success": sum(1 for t in trials if t.get("success", False)),
         "x_bar": x_bar, "y_bar": y_bar,
         "Ap": Ap, "Ao_deg": Ao_deg,
         "Rp": Rp, "Ro_deg": Ro_deg,
         "Sl": Sl, "So_deg": So_deg,
-        "success_rate": sum(1 for t in trials if t["success"]) / n * 100.0
+        "success_rate": (n_succ / n) * 100.0,
     }
+
+
+def _format_deg_360(rad: float) -> str:
+    """Formats angle in [0, 360) degrees for unambiguous report headings."""
+    d = (math.degrees(rad) + 360.0) % 360.0
+    if abs(d - 360.0) < 0.05 or abs(d) < 0.05:
+        d = 0.0
+    return f"{d:.0f}°"
+
+
+def _fmt_coord(val: float) -> str:
+    v = 0.0 if abs(val) < 0.05 else val
+    return f"{v:.0f}"
+
+
+def _draw_heading_arrow(ax, x_pt: float, y_pt: float, theta_rad: float, arr_len: float, color: str, lw: float = 2.6, scale: int = 18, zorder: int = 8, ls: str = "-"):
+    """Draws a crisp directional heading arrow with a white halo outline and returns the tip (x_tip, y_tip)."""
+    x_tip = x_pt + arr_len * math.cos(theta_rad)
+    y_tip = y_pt + arr_len * math.sin(theta_rad)
+    ann = ax.annotate(
+        "",
+        xy=(x_tip, y_tip),
+        xytext=(x_pt, y_pt),
+        arrowprops=dict(arrowstyle="-|>", color=color, lw=lw, ls=ls, mutation_scale=scale),
+        zorder=zorder
+    )
+    try:
+        import matplotlib.patheffects as pe
+        ann.arrow_patch.set_path_effects([pe.withStroke(linewidth=lw + 1.8, foreground="white")])
+    except Exception:
+        pass
+    return x_tip, y_tip
+
+
+def _draw_midpoint_flow_arrow(ax, sx: List[float], sy: List[float], color: str, zorder: int = 5):
+    """Draws a directional chevron at ~45% arc length along a trajectory curve."""
+    if len(sx) < 10:
+        return
+    cum_d = [0.0]
+    for k in range(1, len(sx)):
+        cum_d.append(cum_d[-1] + math.hypot(sx[k] - sx[k - 1], sy[k] - sy[k - 1]))
+    total_d = cum_d[-1]
+    if total_d < 0.4:
+        return
+    target_d = total_d * 0.45
+    idx_m = min(range(len(cum_d)), key=lambda k: abs(cum_d[k] - target_d))
+    if 1 <= idx_m < len(sx) - 2:
+        dx_m = sx[idx_m + 1] - sx[idx_m - 1]
+        dy_m = sy[idx_m + 1] - sy[idx_m - 1]
+        if math.hypot(dx_m, dy_m) > 1e-3:
+            ax.annotate(
+                "",
+                xy=(sx[idx_m] + 0.01 * dx_m, sy[idx_m] + 0.01 * dy_m),
+                xytext=(sx[idx_m] - 0.01 * dx_m, sy[idx_m] - 0.01 * dy_m),
+                arrowprops=dict(arrowstyle="-|>", color=color, lw=1.8, mutation_scale=13),
+                zorder=zorder
+            )
 
 
 # ==============================================================================
@@ -263,45 +371,78 @@ def plot_trajectory_summary_online_style(
     iso_metrics: Optional[Dict[str, Any]] = None
 ) -> None:
     """
-    Generates the consolidated trajectory summary plot:
-    - traj_fig, ax_traj = plt.subplots(figsize=(8, 8))
-    - ax_traj.set_title('Complete Trajectory — All Sessions', fontweight='bold')
-    - ax_traj.set_xlabel('x (m)'); ax_traj.set_ylabel('y (m)')
-    - ax_traj.grid(True, linestyle='--', alpha=0.7)
-    - Reference origin lines at x=0, y=0
-    - Multi-trial trajectories in tab10 / tab20
-    - Start markers '^' and target red star 'r*' at (0, 0, 0)
+    Generates the consolidated trajectory summary plot with start & finish heading arrows.
     """
     if not MATPLOTLIB_AVAILABLE or not trials:
         return
 
-    traj_fig, ax_traj = plt.subplots(figsize=(8, 8))
-    ax_traj.set_title("Complete Trajectory — All Sessions", fontweight="bold")
-    ax_traj.set_xlabel("x (m)")
-    ax_traj.set_ylabel("y (m)")
+    traj_fig, ax_traj = plt.subplots(figsize=(9.5, 9.0))
+    ax_traj.set_title("Trajectoire complète — toutes sessions (Caps Départ & Arrivée)", fontweight="bold", fontsize=13)
+    ax_traj.set_xlabel("x (m)", fontsize=11)
+    ax_traj.set_ylabel("y (m)", fontsize=11)
     ax_traj.grid(True, linestyle="--", alpha=0.7)
     ax_traj.axhline(y=0, color="k", linestyle="-", alpha=0.3)
     ax_traj.axvline(x=0, color="k", linestyle="-", alpha=0.3)
 
     n_trials = len(trials)
-    if n_trials <= 10:
-        colors = plt.cm.tab10.colors
-    else:
-        colors = plt.cm.tab20.colors
+    colors = plt.cm.tab10.colors if n_trials <= 10 else plt.cm.tab20.colors
+
+    all_px = [0.0]
+    all_py = [0.0]
+    arr_len_start = 0.42
+    arr_len_end = 0.34
 
     for i, tr in enumerate(trials):
         color = colors[i % len(colors)]
         sx = tr["x"]
         sy = tr["y"]
-        ax_traj.plot(sx, sy, "-", color=color, linewidth=1.5, label=f"Session {i + 1}")
-        ax_traj.plot(sx[0], sy[0], "^", color=color, markersize=10)
+        all_px.extend(sx)
+        all_py.extend(sy)
 
-    ax_traj.plot(0, 0, "r*", markersize=15, label="Target (0,0,0)", zorder=5)
+        # Plot any additional repetitions (rep2, rep3) in translucent dashed lines
+        for rep_tr in tr.get("reps", []):
+            ax_traj.plot(rep_tr["x"], rep_tr["y"], "--", color=color, linewidth=1.1, alpha=0.45, zorder=2)
+            all_px.extend(rep_tr["x"])
+            all_py.extend(rep_tr["y"])
 
-    ncol = 2 if n_trials > 10 else 1
-    font_sz = 8 if n_trials > 10 else 9
-    ax_traj.legend(loc="upper right", ncol=ncol, fontsize=font_sz)
-    ax_traj.set_aspect("equal", adjustable="datalim")
+        th0_str = _format_deg_360(tr["th0"])
+        thf_str = f"{math.degrees(tr['thf']):+.1f}°"
+        lbl = f"S{i + 1}: ({_fmt_coord(tr['x0'])},{_fmt_coord(tr['y0'])}) | θ₀={th0_str} → θf={thf_str}"
+
+        ax_traj.plot(sx, sy, "-", color=color, linewidth=2.0, label=lbl, zorder=4)
+        ax_traj.plot(tr["x0"], tr["y0"], "o", color=color, markeredgecolor="white", markeredgewidth=1.2, markersize=8, zorder=7)
+        ax_traj.plot(tr["xf"], tr["yf"], "s", color=color, markeredgecolor="white", markeredgewidth=1.0, markersize=6, zorder=7)
+
+        _draw_midpoint_flow_arrow(ax_traj, sx, sy, color, zorder=5)
+
+        # Start heading arrow
+        tx0, ty0 = _draw_heading_arrow(ax_traj, tr["x0"], tr["y0"], tr["th0"], arr_len_start, color, lw=2.6, scale=18, zorder=8)
+        # Finish heading arrow
+        txf, tyf = _draw_heading_arrow(ax_traj, tr["xf"], tr["yf"], tr["thf"], arr_len_end, color, lw=2.2, scale=15, zorder=9)
+        all_px.extend([tx0, txf])
+        all_py.extend([ty0, tyf])
+
+    # Target at origin (0, 0, 0) + desired heading arrow
+    ax_traj.plot(0, 0, "r*", markersize=16, label="Cible (0,0) | θ*=0°", zorder=10)
+    txt, tyt = _draw_heading_arrow(ax_traj, 0.0, 0.0, 0.0, arr_len_start * 1.05, "#d62728", lw=2.5, scale=17, zorder=10, ls="--")
+    all_px.append(txt)
+    all_py.append(tyt)
+
+    pad = 0.50
+    ax_traj.set_xlim(min(all_px) - pad, max(all_px) + pad)
+    ax_traj.set_ylim(min(all_py) - pad, max(all_py) + pad)
+
+    ncol = 3 if n_trials > 6 else 2
+    font_sz = 8.5
+    ax_traj.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.08),
+        ncol=ncol,
+        fontsize=font_sz,
+        framealpha=0.95,
+        edgecolor="#d0d7de"
+    )
+    ax_traj.set_aspect("equal", adjustable="box")
 
     traj_fig.tight_layout()
     os.makedirs(os.path.dirname(os.path.abspath(output_png)), exist_ok=True)
@@ -320,16 +461,7 @@ def plot_all_dashboard_online_style(
     iso_metrics: Optional[Dict[str, Any]] = None
 ) -> None:
     """
-    Generates the comprehensive 3x3 dashboard panel:
-    - figsize=(15, 10), facecolor='#f8f9fa'
-    - GridSpec(3, 3) with tight_layout(pad=3.0)
-    - Subplot gs[0:2, 0:2]: 'Robot Trajectory' (Blue trajectory 'b-',
-                            'y^' yellow starts, 'g*' green target, 'ro' current pose)
-    - Subplot gs[0, 2]:     'Cost Function' ('r-' on continuous cumulative time)
-    - Subplot gs[1, 2]:     'v_lin / v_ang' ('b-' v_lin, 'g-' v_ang)
-    - Subplot gs[2, 0]:     'Gradient' ('c-' Grad v_lin, 'm-' Grad v_ang)
-    - Subplot gs[2, 1]:     'Position Errors X and Y' ('r-' Error X, 'g-' Error Y)
-    - Subplot gs[2, 2]:     'Heading Error θ' ('b-' Error θ)
+    Generates the comprehensive 3x3 dashboard panel with start & finish heading arrows.
     """
     if not MATPLOTLIB_AVAILABLE or not trials:
         return
@@ -339,7 +471,7 @@ def plot_all_dashboard_online_style(
 
     # 1. Robot Trajectory (gs[0:2, 0:2])
     ax_trajectory = fig.add_subplot(gs[0:2, 0:2])
-    ax_trajectory.set_title("Robot Trajectory", fontweight="bold")
+    ax_trajectory.set_title("Trajectoire du robot & Orientations (Flèches Départ / Arrivée)", fontweight="bold")
     ax_trajectory.set_xlabel("Position X (m)")
     ax_trajectory.set_ylabel("Position Y (m)")
     ax_trajectory.grid(True, linestyle="--", alpha=0.7)
@@ -355,28 +487,36 @@ def plot_all_dashboard_online_style(
         ys.append(float("nan"))
 
     # Trajectory curve
-    ax_trajectory.plot(xs, ys, "b-", linewidth=2, label="Trajectory")
+    ax_trajectory.plot(xs, ys, "b-", linewidth=1.8, label="Trajectoire", zorder=3)
 
     # Current position (final point of latest run)
-    last_x, last_y = trials[-1]["xf"], trials[-1]["yf"]
-    ax_trajectory.plot([last_x], [last_y], "ro", markersize=8, label="Current Position")
+    last_x, last_y, last_th = trials[-1]["xf"], trials[-1]["yf"], trials[-1]["thf"]
+    ax_trajectory.plot([last_x], [last_y], "ro", markersize=8, label="Arrivée & Flèche", zorder=7)
 
     # Target at origin: green star 'g*'
-    ax_trajectory.plot([0.0], [0.0], "g*", markersize=12, label="Target")
+    ax_trajectory.plot([0.0], [0.0], "g*", markersize=14, label="Cible (0, 0, θ*=0°)", zorder=6)
 
-    # Session start points: yellow triangles 'y^'
+    arr_len = 0.38
+    extra_px, extra_py = [0.0], [0.0]
+
+    # Session start points and heading arrows
     for idx_seg, tr in enumerate(trials):
-        lbl = "Start" if idx_seg == 0 else None
-        ax_trajectory.plot(tr["x0"], tr["y0"], "y^", markersize=10, label=lbl)
+        lbl = "Départ & Flèche" if idx_seg == 0 else None
+        ax_trajectory.plot(tr["x0"], tr["y0"], "yo", markeredgecolor="#d35400", markersize=8, label=lbl, zorder=6)
+        tx0, ty0 = _draw_heading_arrow(ax_trajectory, tr["x0"], tr["y0"], tr["th0"], arr_len, "#27ae60", lw=2.4, scale=16, zorder=8)
+        txf, tyf = _draw_heading_arrow(ax_trajectory, tr["xf"], tr["yf"], tr["thf"], arr_len * 0.85, "#e74c3c", lw=2.2, scale=15, zorder=9)
+        extra_px.extend([tx0, txf])
+        extra_py.extend([ty0, tyf])
 
-    ax_trajectory.legend(loc="upper right")
+    ax_trajectory.legend(loc="upper right", fontsize=8.5, framealpha=0.92)
 
-    valid_xs = [v for v in xs if not math.isnan(v)]
-    valid_ys = [v for v in ys if not math.isnan(v)]
+    valid_xs = [v for v in xs if not math.isnan(v)] + extra_px
+    valid_ys = [v for v in ys if not math.isnan(v)] + extra_py
     if valid_xs and valid_ys:
-        pad = 0.5
+        pad = 0.50
         ax_trajectory.set_xlim(min(valid_xs) - pad, max(valid_xs) + pad)
         ax_trajectory.set_ylim(min(valid_ys) - pad, max(valid_ys) + pad)
+        ax_trajectory.set_aspect("equal", adjustable="box")
 
     # Continuous timeline reconstitution
     rel_time = []
@@ -410,9 +550,9 @@ def plot_all_dashboard_online_style(
 
     # 2. Cost Function (gs[0, 2])
     ax_cost = fig.add_subplot(gs[0, 2])
-    ax_cost.set_title("Cost Function", fontweight="bold")
-    ax_cost.set_xlabel("Time (s)")
-    ax_cost.set_ylabel("Cost")
+    ax_cost.set_title("Fonction de coût", fontweight="bold")
+    ax_cost.set_xlabel("Temps (s)")
+    ax_cost.set_ylabel("Coût")
     ax_cost.grid(True, linestyle="--", alpha=0.7)
     ax_cost.plot(rel_time, cost_history, "r-", linewidth=2)
     ax_cost.set_xlim(0, max_t)
@@ -422,7 +562,7 @@ def plot_all_dashboard_online_style(
     # 3. v_lin / v_ang (gs[1, 2])
     ax_wheels = fig.add_subplot(gs[1, 2])
     ax_wheels.set_title("v_lin / v_ang", fontweight="bold")
-    ax_wheels.set_xlabel("Time (s)")
+    ax_wheels.set_xlabel("Temps (s)")
     ax_wheels.set_ylabel("m/s / rad/s")
     ax_wheels.grid(True, linestyle="--", alpha=0.7)
     ax_wheels.plot(rel_time, left_speeds, "b-", linewidth=2, label="v_lin (m/s)")
@@ -438,8 +578,8 @@ def plot_all_dashboard_online_style(
     # 4. Gradient (gs[2, 0])
     ax_gradient = fig.add_subplot(gs[2, 0])
     ax_gradient.set_title("Gradient", fontweight="bold")
-    ax_gradient.set_xlabel("Time (s)")
-    ax_gradient.set_ylabel("Gradient Value")
+    ax_gradient.set_xlabel("Temps (s)")
+    ax_gradient.set_ylabel("Valeur du gradient")
     ax_gradient.grid(True, linestyle="--", alpha=0.7)
     ax_gradient.plot(rel_time, grad_left, "c-", linewidth=2, label="Grad v_lin")
     ax_gradient.plot(rel_time, grad_right, "m-", linewidth=2, label="Grad v_ang")
@@ -454,12 +594,12 @@ def plot_all_dashboard_online_style(
 
     # 5. Position Errors X and Y (gs[2, 1])
     ax_distance_xy = fig.add_subplot(gs[2, 1])
-    ax_distance_xy.set_title("Position Errors X and Y", fontweight="bold")
-    ax_distance_xy.set_xlabel("Time (s)")
-    ax_distance_xy.set_ylabel("Error")
+    ax_distance_xy.set_title("Erreurs de position X et Y", fontweight="bold")
+    ax_distance_xy.set_xlabel("Temps (s)")
+    ax_distance_xy.set_ylabel("Erreur")
     ax_distance_xy.grid(True, linestyle="--", alpha=0.7)
-    ax_distance_xy.plot(rel_time, err_x, "r-", linewidth=2, label="Error X")
-    ax_distance_xy.plot(rel_time, err_y, "g-", linewidth=2, label="Error Y")
+    ax_distance_xy.plot(rel_time, err_x, "r-", linewidth=2, label="Erreur X")
+    ax_distance_xy.plot(rel_time, err_y, "g-", linewidth=2, label="Erreur Y")
     ax_distance_xy.legend(loc="upper right")
     ax_distance_xy.set_xlim(0, max_t)
     if err_x and err_y:
@@ -471,11 +611,11 @@ def plot_all_dashboard_online_style(
 
     # 6. Heading Error θ (gs[2, 2])
     ax_distance_theta = fig.add_subplot(gs[2, 2])
-    ax_distance_theta.set_title("Heading Error θ", fontweight="bold")
-    ax_distance_theta.set_xlabel("Time (s)")
-    ax_distance_theta.set_ylabel("Error θ")
+    ax_distance_theta.set_title("Erreur θ", fontweight="bold")
+    ax_distance_theta.set_xlabel("Temps (s)")
+    ax_distance_theta.set_ylabel("Erreur θ")
     ax_distance_theta.grid(True, linestyle="--", alpha=0.7)
-    ax_distance_theta.plot(rel_time, err_theta, "b-", linewidth=2, label="Error θ")
+    ax_distance_theta.plot(rel_time, err_theta, "b-", linewidth=2, label="Erreur θ")
     ax_distance_theta.legend(loc="upper right")
     ax_distance_theta.set_xlim(0, max_t)
     if err_theta:
@@ -492,57 +632,173 @@ def plot_all_dashboard_online_style(
 
 
 # ==============================================================================
-# 3. 2x2 SUBPLOTS BY QUADRANT
+# 3. 2x2 SUBPLOTS BY QUADRANT & 1x2 DIAGONALS VS AXES REPORT
 # ==============================================================================
 
 def plot_quadrants_online_style(
     trials: List[Dict[str, Any]],
     output_png: str
 ) -> None:
-    """Generates 2x2 grid grouped by arena quadrant."""
+    """Generates 2x2 grid grouped by arena quadrant with start & finish heading arrows."""
     if not MATPLOTLIB_AVAILABLE or not trials:
         return
 
-    fig, axes = plt.subplots(2, 2, figsize=(14, 13), facecolor="#f8f9fa", dpi=200)
+    fig, axes = plt.subplots(2, 2, figsize=(15, 14), facecolor="#f8f9fa", dpi=200)
 
     quad_axes = {
-        1: (axes[0, 1], "Quadrant 1 (+X, +Y) — Reverse Docking"),
-        2: (axes[0, 0], "Quadrant 2 (-X, +Y) — Forward"),
-        3: (axes[1, 0], "Quadrant 3 (-X, -Y) — Forward"),
-        4: (axes[1, 1], "Quadrant 4 (+X, -Y) — Reverse Docking"),
+        1: (axes[0, 1], "Quadrant 1 (+X, +Y)"),
+        2: (axes[0, 0], "Quadrant 2 (-X, +Y)"),
+        3: (axes[1, 0], "Quadrant 3 (-X, -Y)"),
+        4: (axes[1, 1], "Quadrant 4 (+X, -Y)"),
     }
 
     n_trials = len(trials)
     palette = TAB20_HEX if n_trials > 10 else TAB10_HEX
+    arr_len = 0.36
 
     for q, (ax, title) in quad_axes.items():
         ax.set_facecolor("#ffffff")
-        ax.set_title(title, fontweight="bold", fontsize=11)
+        ax.set_title(title, fontweight="bold", fontsize=11.5)
         ax.set_xlabel("Position X (m)", fontsize=10)
         ax.set_ylabel("Position Y (m)", fontsize=10)
         ax.grid(True, linestyle="--", alpha=0.7)
         ax.axhline(y=0, color="k", linestyle="-", alpha=0.3)
         ax.axvline(x=0, color="k", linestyle="-", alpha=0.3)
 
-        # Target (red star)
-        ax.plot(0, 0, "r*", markersize=14, zorder=5)
+        # Target (red star) + desired heading arrow
+        ax.plot(0, 0, "r*", markersize=15, zorder=9, label="Cible (0,0) | θ*=0°")
+        txt, tyt = _draw_heading_arrow(ax, 0.0, 0.0, 0.0, arr_len, "#d62728", lw=2.2, scale=15, zorder=9, ls="--")
 
+        q_px, q_py = [0.0, txt], [0.0, tyt]
         q_trials = [tr for tr in trials if tr["quadrant"] == q]
         for tr in q_trials:
             col = palette[(tr["index"] - 1) % len(palette)]
-            ax.plot(tr["x"], tr["y"], "-", color=col, linewidth=1.5, zorder=3, label=f"Session {tr['index']}")
-            ax.plot(tr["x0"], tr["y0"], "^", color=col, markersize=8, zorder=4)
-            ax.plot(tr["xf"], tr["yf"], "o", color=col, markersize=5, zorder=4)
+            for rep_tr in tr.get("reps", []):
+                ax.plot(rep_tr["x"], rep_tr["y"], "--", color=col, linewidth=1.0, alpha=0.45, zorder=2)
+                q_px.extend(rep_tr["x"])
+                q_py.extend(rep_tr["y"])
 
-        ax.legend(loc="upper right", fontsize=8, framealpha=0.85)
-        ax.set_aspect("equal", adjustable="datalim")
+            th0_str = _format_deg_360(tr["th0"])
+            thf_str = f"{math.degrees(tr['thf']):+.1f}°"
+            lbl = f"S{tr['index']}: ({_fmt_coord(tr['x0'])},{_fmt_coord(tr['y0'])}) | θ₀={th0_str} → θf={thf_str}"
 
-    plt.suptitle("Trajectory by Quadrant — AgileX LIMO", fontsize=14, fontweight="bold", y=0.995)
+            ax.plot(tr["x"], tr["y"], "-", color=col, linewidth=1.8, zorder=4, label=lbl)
+            ax.plot(tr["x0"], tr["y0"], "o", color=col, markeredgecolor="white", markeredgewidth=1.1, markersize=8, zorder=7)
+            ax.plot(tr["xf"], tr["yf"], "s", color=col, markeredgecolor="white", markeredgewidth=1.0, markersize=6, zorder=7)
+
+            _draw_midpoint_flow_arrow(ax, tr["x"], tr["y"], col, zorder=5)
+            tx0, ty0 = _draw_heading_arrow(ax, tr["x0"], tr["y0"], tr["th0"], arr_len, col, lw=2.5, scale=17, zorder=8)
+            txf, tyf = _draw_heading_arrow(ax, tr["xf"], tr["yf"], tr["thf"], arr_len * 0.85, col, lw=2.1, scale=14, zorder=8)
+
+            q_px.extend(tr["x"] + [tx0, txf])
+            q_py.extend(tr["y"] + [ty0, tyf])
+
+        pad = 0.45
+        ax.set_xlim(min(q_px) - pad, max(q_px) + pad)
+        ax.set_ylim(min(q_py) - pad, max(q_py) + pad)
+        ax.legend(loc="best", fontsize=8.0, framealpha=0.90)
+        ax.set_aspect("equal", adjustable="box")
+
+    plt.suptitle("Trajectoires & Orientations par Quadrant — AgileX LIMO", fontsize=14, fontweight="bold", y=0.995)
     plt.tight_layout(pad=2.5)
     os.makedirs(os.path.dirname(os.path.abspath(output_png)), exist_ok=True)
-    plt.savefig(output_png, dpi=200, bbox_inches="tight")
+    plt.savefig(output_png, dpi=250, bbox_inches="tight")
     plt.close()
     print(f"[Visualizer] Quadrant trajectory plot saved: {output_png}")
+
+
+def plot_diagonals_and_axes_online_style(
+    trials: List[Dict[str, Any]],
+    output_png: str
+) -> None:
+    """
+    Generates a dedicated 1x2 comparison figure for the report:
+    - Left panel : Diagonal starting poses (|x0| > 0 and |y0| > 0)
+    - Right panel: On-axis starting poses (x0 == 0 or y0 == 0)
+    With crisp start and finish heading arrows and on-canvas angle annotations.
+    """
+    if not MATPLOTLIB_AVAILABLE or not trials:
+        return
+
+    diag_trials = [tr for tr in trials if abs(tr["x0"]) > 0.1 and abs(tr["y0"]) > 0.1]
+    axis_trials = [tr for tr in trials if abs(tr["x0"]) <= 0.1 or abs(tr["y0"]) <= 0.1]
+    if not diag_trials or not axis_trials:
+        return
+
+    fig, (ax_diag, ax_axis) = plt.subplots(1, 2, figsize=(16, 7.8), facecolor="#f8f9fa", dpi=300)
+    palette = TAB10_HEX
+    arr_len = 0.44
+
+    panels = [
+        (ax_diag, diag_trials, "Essais sur les Diagonales — Avant (x>0) et Arrière (x<0) vers l’Origine"),
+        (ax_axis, axis_trials, "Essais sur les Axes X (90°/270°) et Y (0°/180°)"),
+    ]
+
+    for ax, group, title in panels:
+        ax.set_facecolor("#ffffff")
+        ax.set_title(title, fontweight="bold", fontsize=11.5)
+        ax.set_xlabel("x (m)", fontsize=10.5)
+        ax.set_ylabel("y (m)", fontsize=10.5)
+        ax.grid(True, linestyle="--", alpha=0.7)
+        ax.axhline(y=0, color="k", linestyle="-", alpha=0.35, linewidth=1.1)
+        ax.axvline(x=0, color="k", linestyle="-", alpha=0.35, linewidth=1.1)
+
+        ax.plot(0, 0, "r*", markersize=16, zorder=10, label="Cible (0,0) | θ*=0°")
+        txt, tyt = _draw_heading_arrow(ax, 0.0, 0.0, 0.0, arr_len, "#d62728", lw=2.5, scale=17, zorder=10, ls="--")
+
+        px_all, py_all = [0.0, txt], [0.0, tyt]
+
+        for k_idx, tr in enumerate(group):
+            col = palette[(tr["index"] - 1) % len(palette)]
+            for rep_tr in tr.get("reps", []):
+                ax.plot(rep_tr["x"], rep_tr["y"], "--", color=col, linewidth=1.1, alpha=0.45, zorder=2)
+                px_all.extend(rep_tr["x"])
+                py_all.extend(rep_tr["y"])
+
+            th0_str = _format_deg_360(tr["th0"])
+            thf_str = f"{math.degrees(tr['thf']):+.1f}°"
+            lbl = f"S{tr['index']}: ({_fmt_coord(tr['x0'])},{_fmt_coord(tr['y0'])}) | θ₀={th0_str} → θf={thf_str}"
+
+            ax.plot(tr["x"], tr["y"], "-", color=col, linewidth=2.1, zorder=4, label=lbl)
+            ax.plot(tr["x0"], tr["y0"], "o", color=col, markeredgecolor="white", markeredgewidth=1.2, markersize=8.5, zorder=7)
+            ax.plot(tr["xf"], tr["yf"], "s", color=col, markeredgecolor="white", markeredgewidth=1.0, markersize=6.5, zorder=7)
+
+            _draw_midpoint_flow_arrow(ax, tr["x"], tr["y"], col, zorder=5)
+            tx0, ty0 = _draw_heading_arrow(ax, tr["x0"], tr["y0"], tr["th0"], arr_len, col, lw=2.8, scale=19, zorder=9)
+            txf, tyf = _draw_heading_arrow(ax, tr["xf"], tr["yf"], tr["thf"], arr_len * 0.80, col, lw=2.2, scale=15, zorder=9)
+
+            # Clean annotation badge near start point
+            off_y = 0.24 if tr["y0"] >= 0 else -0.28
+            ax.text(
+                tr["x0"], tr["y0"] + off_y,
+                f"({_fmt_coord(tr['x0'])},{_fmt_coord(tr['y0'])}) θ₀={th0_str}",
+                fontsize=8.0, fontweight="bold", color=col, ha="center", va="center",
+                bbox=dict(boxstyle="round,pad=0.2", facecolor="white", edgecolor=col, alpha=0.88),
+                zorder=11
+            )
+
+            px_all.extend(tr["x"] + [tx0, txf])
+            py_all.extend(tr["y"] + [ty0, tyf])
+
+        pad = 0.60
+        ax.set_xlim(min(px_all) - pad, max(px_all) + pad)
+        ax.set_ylim(min(py_all) - pad, max(py_all) + pad)
+        ax.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.10),
+            ncol=2,
+            fontsize=8.2,
+            framealpha=0.95,
+            edgecolor="#d0d7de"
+        )
+        ax.set_aspect("equal", adjustable="box")
+
+    plt.suptitle("Validation Autonome — Positions Diagonales vs. Axes X et Y (Flèches de Cap Initial et Final)", fontsize=13.5, fontweight="bold", y=0.99)
+    plt.tight_layout(pad=2.0)
+    os.makedirs(os.path.dirname(os.path.abspath(output_png)), exist_ok=True)
+    plt.savefig(output_png, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"[Visualizer] Diagonals vs Axes report plot saved: {output_png}")
 
 
 # ==============================================================================
@@ -615,7 +871,7 @@ def generate_svg_online_style(
     svg.append(f'<rect width="{width}" height="{height}" fill="#ffffff" />')
 
     # Bold title
-    svg.append(f'<text x="{width / 2}" y="{margin - 20}" font-size="16" font-weight="bold" fill="#24292f" text-anchor="middle">Complete Trajectory — All Sessions</text>')
+    svg.append(f'<text x="{width / 2}" y="{margin - 20}" font-size="16" font-weight="bold" fill="#24292f" text-anchor="middle">Trajectoire complète — toutes sessions</text>')
 
     # Grid lines
     for v in range(-int(max_range), int(max_range) + 1):
@@ -637,19 +893,36 @@ def generate_svg_online_style(
     svg.append(f'<text x="{width / 2}" y="{height - margin + 35}" font-size="11" fill="#24292f" text-anchor="middle">x (m)</text>')
     svg.append(f'<text x="{margin - 35}" y="{height / 2}" font-size="11" fill="#24292f" text-anchor="middle" transform="rotate(-90 {margin - 35} {height / 2})">y (m)</text>')
 
-    # Trajectories
+    # Trajectories & Start/Finish Heading Arrows
+    def _svg_arrow(x_w: float, y_w: float, th_rad: float, length_m: float, color_hex: str) -> str:
+        sx0, sy0 = to_svg(x_w, y_w)
+        sx1, sy1 = to_svg(x_w + length_m * math.cos(th_rad), y_w + length_m * math.sin(th_rad))
+        ang = math.atan2(sy1 - sy0, sx1 - sx0)
+        head_len = 9.0
+        hx1 = sx1 - head_len * math.cos(ang - 0.45)
+        hy1 = sy1 - head_len * math.sin(ang - 0.45)
+        hx2 = sx1 - head_len * math.cos(ang + 0.45)
+        hy2 = sy1 - head_len * math.sin(ang + 0.45)
+        return (
+            f'<line x1="{sx0:.1f}" y1="{sy0:.1f}" x2="{sx1:.1f}" y2="{sy1:.1f}" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round" />'
+            f'<line x1="{sx0:.1f}" y1="{sy0:.1f}" x2="{sx1:.1f}" y2="{sy1:.1f}" stroke="{color_hex}" stroke-width="2.4" stroke-linecap="round" />'
+            f'<polygon points="{sx1:.1f},{sy1:.1f} {hx1:.1f},{hy1:.1f} {hx2:.1f},{hy2:.1f}" fill="{color_hex}" stroke="#ffffff" stroke-width="0.8" />'
+        )
+
     for i, tr in enumerate(trials):
         col = palette[i % len(palette)]
         xs, ys = tr["x"], tr["y"]
         d_str = " ".join([f"{'M' if idx == 0 else 'L'} {to_svg(px, py)[0]:.1f},{to_svg(px, py)[1]:.1f}" for idx, (px, py) in enumerate(zip(xs, ys))])
-        svg.append(f'<path d="{d_str}" fill="none" stroke="{col}" stroke-width="1.5" />')
+        svg.append(f'<path d="{d_str}" fill="none" stroke="{col}" stroke-width="1.8" />')
 
-        # Start (triangle '^')
+        # Start circle + start heading arrow + finish heading arrow
         sx0, sy0 = to_svg(tr["x0"], tr["y0"])
-        pts = f"{sx0},{sy0-7} {sx0-6},{sy0+5} {sx0+6},{sy0+5}"
-        svg.append(f'<polygon points="{pts}" fill="{col}" />')
+        svg.append(f'<circle cx="{sx0:.1f}" cy="{sy0:.1f}" r="4.5" fill="{col}" stroke="#ffffff" stroke-width="1.2" />')
+        svg.append(_svg_arrow(tr["x0"], tr["y0"], tr["th0"], 0.40, col))
+        svg.append(_svg_arrow(tr["xf"], tr["yf"], tr["thf"], 0.32, col))
 
-    # Target red star (0, 0)
+    # Target red star (0, 0) + desired heading arrow
+    svg.append(_svg_arrow(0.0, 0.0, 0.0, 0.42, "#d73a49"))
     svg.append(f'<text x="{ax_x}" y="{ax_y + 8}" font-size="24" text-anchor="middle" fill="#d73a49">★</text>')
 
     # Legend top right
@@ -671,7 +944,7 @@ def generate_svg_online_style(
 
     # Target entry in legend
     c_y = ly + leg_h - 8
-    svg.append(f'<text x="{lx + 10}" y="{c_y}" font-size="10" fill="#d73a49">★ Target (0,0,0)</text>')
+    svg.append(f'<text x="{lx + 10}" y="{c_y}" font-size="10" fill="#d73a49">★ Cible (0,0,0)</text>')
 
     svg.append('</svg>')
 
@@ -712,7 +985,32 @@ def generate_html_online_style(
             "path_y": [round(py, 3) for py in tr["y"][::max(1, len(tr["y"]) // 70)]],
         })
 
-    iso_data = iso_metrics or {}
+    iso_data = iso_metrics if iso_metrics else compute_iso_from_trials(trials)
+    dock_cfg = load_config()["docking_and_iso"]
+    ap_limit = float(dock_cfg["iso_ap_limit_m"])
+    ao_limit = float(dock_cfg["iso_ao_limit_deg"])
+
+    n_total = int(iso_data.get("n", len(trials)))
+    n_succ = int(iso_data.get("n_success", sum(1 for t in trials if t.get("success", False))))
+    ap_val = float(iso_data.get("Ap", float("nan")))
+    ao_val = float(iso_data.get("Ao_deg", iso_data.get("Ao_abs_deg", float("nan"))))
+    rp_val = float(iso_data.get("Rp", float("nan")))
+    sl_val = float(iso_data.get("Sl", float("nan")))
+    sr_val = float(iso_data.get("success_rate", (100.0 * n_succ / n_total) if n_total > 0 else 0.0))
+
+    is_compliant = (
+        n_total > 0
+        and n_succ == n_total
+        and math.isfinite(ap_val) and ap_val < ap_limit
+        and math.isfinite(ao_val) and ao_val < ao_limit
+    )
+    badge_text = "ISO 18646-2 COMPLIANT" if is_compliant else "ISO 18646-2 NON-COMPLIANT"
+    badge_style = (
+        "background: #dcffe4; color: #1a7f37; border: 1px solid #2da44e;"
+        if is_compliant
+        else "background: #ffebe9; color: #cf222e; border: 1px solid #cf222e;"
+    )
+    sr_color = "#1a7f37" if (n_total > 0 and n_succ == n_total) else "#cf222e"
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -802,29 +1100,29 @@ def generate_html_online_style(
       <h1>Metrological Benchmark — AgileX LIMO (ISO 18646-2)</h1>
       <div style="font-size: 13px; color: #586069; margin-top: 4px;">PioneerNN Offline Closed-Loop Evaluation (CERV / ENIB)</div>
     </div>
-    <span class="badge">ISO 18646-2 COMPLIANT</span>
+    <span class="badge" style="{badge_style}">{badge_text}</span>
   </div>
 
   <div class="kpi-row">
     <div class="kpi-card">
       <div class="kpi-label">Position Accuracy (Ap)</div>
-      <div class="kpi-val">{iso_data.get('Ap', 0.043):.4f} m</div>
-      <div style="font-size: 12px; color: #1a7f37;">Target: &lt; 0.250 m</div>
+      <div class="kpi-val">{ap_val:.4f} m</div>
+      <div style="font-size: 12px; color: {'#1a7f37' if (math.isfinite(ap_val) and ap_val < ap_limit) else '#cf222e'};">Target: &lt; {ap_limit:.3f} m</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">Orientation Accuracy (Ao)</div>
-      <div class="kpi-val">{iso_data.get('Ao_deg', 1.63):.2f}°</div>
-      <div style="font-size: 12px; color: #1a7f37;">Target: &lt; 15.0°</div>
+      <div class="kpi-val">{ao_val:.2f}°</div>
+      <div style="font-size: 12px; color: {'#1a7f37' if (math.isfinite(ao_val) and ao_val < ao_limit) else '#cf222e'};">Target: &lt; {ao_limit:.1f}°</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">Repeatability (Rp)</div>
-      <div class="kpi-val">{iso_data.get('Rp', 0.29):.4f} m</div>
-      <div style="font-size: 12px; color: #586069;">Std Dev: {iso_data.get('Sl', 0.04):.4f} m</div>
+      <div class="kpi-val">{rp_val:.4f} m</div>
+      <div style="font-size: 12px; color: #586069;">Std Dev: {sl_val:.4f} m</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">Success Rate</div>
-      <div class="kpi-val">{iso_data.get('success_rate', 100.0):.0f}%</div>
-      <div style="font-size: 12px; color: #1a7f37;">{len(trials)}/{len(trials)} trials converged</div>
+      <div class="kpi-val">{sr_val:.1f}%</div>
+      <div style="font-size: 12px; color: {sr_color};">{n_succ}/{n_total} trials converged</div>
     </div>
   </div>
 
@@ -902,7 +1200,28 @@ def generate_html_online_style(
     ctx.beginPath(); ctx.moveTo(cx, pad); ctx.lineTo(cx, H - pad); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(pad, cy); ctx.lineTo(W - pad, cy); ctx.stroke();
 
-    // Trajectories
+    function drawHeadingArrow(x_w, y_w, th_deg, len_m, col) {{
+      const th_rad = th_deg * Math.PI / 180.0;
+      const [x0, y0] = toCv(x_w, y_w);
+      const [x1, y1] = toCv(x_w + len_m * Math.cos(th_rad), y_w + len_m * Math.sin(th_rad));
+      const ang = Math.atan2(y1 - y0, x1 - x0);
+      const head = 8.5;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 4.2;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 - head * Math.cos(ang - 0.45), y1 - head * Math.sin(ang - 0.45));
+      ctx.lineTo(x1 - head * Math.cos(ang + 0.45), y1 - head * Math.sin(ang + 0.45));
+      ctx.closePath();
+      ctx.fill();
+    }}
+
+    // Trajectories & Start/Finish Heading Arrows
     trials.forEach(tr => {{
       ctx.strokeStyle = tr.color;
       ctx.lineWidth = 2.0;
@@ -913,16 +1232,16 @@ def generate_html_online_style(
       }}
       ctx.stroke();
 
-      // Start marker '^'
+      // Start circle + Start Heading Arrow + Finish Heading Arrow
       const [sx, sy] = toCv(tr.x0, tr.y0);
       ctx.fillStyle = tr.color;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - 6); ctx.lineTo(sx - 5, sy + 4); ctx.lineTo(sx + 5, sy + 4);
-      ctx.closePath();
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(sx, sy, 4.5, 0, 2 * Math.PI); ctx.fill();
+      drawHeadingArrow(tr.x0, tr.y0, tr.th0_deg, 0.42, tr.color);
+      drawHeadingArrow(tr.xf, tr.yf, tr.thf_deg, 0.34, tr.color);
     }});
 
-    // Red target star (0, 0)
+    // Red target star (0, 0) + desired heading arrow
+    drawHeadingArrow(0.0, 0.0, 0.0, 0.44, "#d73a49");
     ctx.fillStyle = "#d73a49";
     ctx.font = "24px sans-serif";
     ctx.textAlign = "center";
@@ -950,12 +1269,13 @@ def generate_all_evaluation_reports(
 ) -> None:
     """
     Generates the complete suite of comparative benchmark graphics:
-    - <prefix>_trajectory.png : 'Complete Trajectory — All Sessions'
-    - <prefix>_all.png        : 3x3 GridSpec dashboard
-    - <prefix>_quadrants.png  : 2x2 grid by arena quadrant
-    - run_*.png               : Individual 3x3 session diagnostic plots (DataLogger)
-    - <prefix>_trajectory.svg : Standalone pure vector SVG map
-    - <prefix>_dashboard.html : Interactive web viewer
+    - <prefix>_trajectory.png         : 'Complete Trajectory — All Sessions'
+    - <prefix>_all.png                : 3x3 GridSpec dashboard
+    - <prefix>_quadrants.png          : 2x2 grid by arena quadrant
+    - <prefix>_diagonals_and_axes.png : 1x2 grid comparing Diagonals vs Axes
+    - run_*.png                       : Individual 3x3 session diagnostic plots (DataLogger)
+    - <prefix>_trajectory.svg         : Standalone pure vector SVG map
+    - <prefix>_dashboard.html         : Interactive web viewer
     """
     if os.path.isdir(os.path.join(batch_dir, "data")) and not glob.glob(os.path.join(batch_dir, "run_*.csv")):
         if output_images_dir is None and os.path.isdir(os.path.join(batch_dir, "images")):
@@ -1005,7 +1325,11 @@ def generate_all_evaluation_reports(
         quad_png = os.path.join(img_dir, f"{prefix}_quadrants.png")
         plot_quadrants_online_style(trials, quad_png)
 
-        # E. eval_final alias for backwards compatibility
+        # E. Diagonals vs Axes report grid (<prefix>_diagonals_and_axes.png)
+        diag_axes_png = os.path.join(img_dir, f"{prefix}_diagonals_and_axes.png")
+        plot_diagonals_and_axes_online_style(trials, diag_axes_png)
+
+        # F. eval_final alias for backwards compatibility
         if prefix != "eval_final":
             eval_traj_png = os.path.join(img_dir, "eval_final_trajectory.png")
             eval_all_png = os.path.join(img_dir, "eval_final_all.png")

@@ -32,6 +32,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from src.core.config import load_config
 from src.core.pioneer_nn import PioneerNN
 
 plt.rcParams['font.sans-serif'] = 'DejaVu Sans'
@@ -39,10 +40,13 @@ plt.rcParams['font.family'] = 'sans-serif'
 plt.rcParams['axes.edgecolor'] = '#cbd5e1'
 plt.rcParams['axes.linewidth'] = 1.2
 
-DATASET_CSV = "data/dataset.csv"
-WEIGHTS_PATH = "models/supervised_w_torch_diff.json"
-OUT_IMG_DIR = "docs/images"
-OUT_EVAL_DIR = "data/evaluation"
+_CFG = load_config()
+_rel_ds = _CFG["expert_and_dataset"]["dataset_csv"]
+_rel_wt = _CFG["network_and_training"]["weights_path"]
+DATASET_CSV = _rel_ds if os.path.exists(_rel_ds) else os.path.join(_project_root, _rel_ds)
+WEIGHTS_PATH = _rel_wt if os.path.exists(_rel_wt) else os.path.join(_project_root, _rel_wt)
+OUT_IMG_DIR = os.path.join(_project_root, "docs", "images")
+OUT_EVAL_DIR = os.path.join(_project_root, "data", "evaluation")
 
 os.makedirs(OUT_IMG_DIR, exist_ok=True)
 os.makedirs(OUT_EVAL_DIR, exist_ok=True)
@@ -50,10 +54,10 @@ os.makedirs(OUT_EVAL_DIR, exist_ok=True)
 # ==============================================================================
 # GLOBAL KINEMATIC BOUNDARIES & NORMALIZATION LIMITS
 # ==============================================================================
-V_MAX = 0.50  # Maximum forward linear velocity (m/s)
-W_MAX = 1.00  # Maximum angular yaw velocity (rad/s)
-X_MAX = 5.0   # Arena spatial boundary X (m)
-Y_MAX = 5.0   # Arena spatial boundary Y (m)
+V_MAX = float(_CFG["kinematics"]["v_max"])
+W_MAX = float(_CFG["kinematics"]["w_max"])
+X_MAX = float(_CFG["kinematics"]["x_max"])
+Y_MAX = float(_CFG["kinematics"]["y_max"])
 # ==============================================================================
 
 
