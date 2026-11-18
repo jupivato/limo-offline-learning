@@ -276,6 +276,8 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
                 scen_id = int(m.group(1))
             else:
                 scen_id = len(trials_by_scenario) + 1
+                print(f"[calculate_iso_metrics] Warning: '{parsed['file']}' does not match 'run_<N>_q<M>'; "
+                      f"treated as its own scenario (n=1, repeatability not meaningful).")
             trials_by_scenario[scen_id].append(parsed)
 
     if not trials:
@@ -343,7 +345,7 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
     # 3. Compute global and per-quadrant ISO 18646-2 metrics
     quad_summary = []
     print("\n" + "=" * 70)
-    print("--- ISO 18646-2 METROLOGICAL EVALUATION RESULTS ---")
+    print("--- AGGREGATED RESULTS (pooled starting poses — indicative, NOT ISO 18646-2 per-pose metrics) ---")
     print(f"Total Evaluated Trials: {len(trials)}")
     print("=" * 70)
 
@@ -357,6 +359,7 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
         )
         if metrics:
             metrics["quadrant"] = q
+            metrics["aggregation"] = "pooled_non_iso"
             quad_summary.append(metrics)
             print(
                 f"Quadrant {q} (n={metrics['n']}) | "
@@ -373,6 +376,7 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
     )
     if global_metrics:
         global_metrics["quadrant"] = "GLOBAL"
+        global_metrics["aggregation"] = "pooled_non_iso"
         quad_summary.append(global_metrics)
         print("-" * 70)
         print(

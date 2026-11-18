@@ -266,7 +266,7 @@ python3 src/generate_dataset.py
 
 ### 3. Entraînement du Contrôleur Neuronal
 
-Entraîne l'architecture PioneerNN (`3 -> 1000 -> 2`, `use_bias=True`) avec l'optimiseur AdamW et la perte MSE pondérée :
+Entraîne l'architecture PioneerNN (`3 -> 1000 -> 2`, `use_bias=True`) avec l'optimiseur AdamW et la perte MSE pondérée. La séparation entraînement/validation (80/20) est faite **par `group_id`** : une éventuelle copie bruitée (*jitter*) d'un état reste toujours du même côté que son état d'origine, ce qui évite toute fuite vers la validation (le dataset actuel ne contient aucune copie : 45 000 états uniques) :
 ```bash
 python3 src/train_offline.py
 ```
@@ -333,6 +333,8 @@ La norme internationale **ISO 18646-2** (*Robots de service - Navigation des rob
   $$R_p = \bar{l} + 3 S_l$$
 - **Précision d'Orientation ($A_o$) & Répétabilité ($R_o$)** : Erreur angulaire absolue moyenne et dispersion à $3\sigma$.
 - **Validation Stationnaire (Dwell Time)** : Vérification de l'absence de micro-oscillations motrices ($< 5\text{ mm}$, vitesses nulles) pendant au moins 30 secondes au quai $(0, 0, 0)$.
+
+> **Verdict officiel par pose de départ.** Conformément à la norme, $A_p$, $R_p$, $A_o$ et $R_o$ sont calculés **pour chaque pose de départ répétée** (`iso_metrics_by_scenario.csv`) et le verdict de conformité exige que **chaque pose** respecte les limites ($A_p < 0.25$ m, $A_o < 15^\circ$) avec 100 % de convergence. Les valeurs « globales » ou « par quadrant » regroupent des poses différentes : elles sont fournies à titre **indicatif** (colonne `aggregation = pooled_non_iso`) et peuvent masquer une pose moins précise. Le temps de maintien de 30 s est mesuré en temps réel (horloge murale) sous Gazebo et sur le robot.
 
 ---
 

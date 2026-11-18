@@ -320,7 +320,12 @@ def run_gazebo_benchmark_run(
     dwell_timer = 0.0
     pos_window: collections.deque[Tuple[float, float, float, float]] = collections.deque(maxlen=win_n)
 
+    last_loop_t = time.monotonic()
+
     while rclpy.ok():
+        loop_now = time.monotonic()
+        loop_step = loop_now - last_loop_t  # real (wall-clock) duration of the last cycle
+        last_loop_t = loop_now
         elapsed = time.time() - start_time
         if elapsed > max_duration:
             print(f"    [Timeout] Mission ceiling of {max_duration:.1f}s reached.")
@@ -374,7 +379,7 @@ def run_gazebo_benchmark_run(
         )
 
         if elapsed > 1.0 and in_dock_envelope and is_stationary:
-            dwell_timer += dt
+            dwell_timer += loop_step
             if dwell_timer >= dwell_time_required:
                 print(f"    [Success] Gazebo dock confirmed! Immobile for {dwell_timer:.1f}s at t={elapsed:.1f}s (d={dist_xy*100:.2f}cm, θ={math.degrees(abs(e_theta)):.1f}°)")
                 success = True
@@ -641,6 +646,14 @@ def run_batch_benchmark(
     ap_limit = float(dock_cfg["iso_ap_limit_m"])
     ao_limit = float(dock_cfg["iso_ao_limit_deg"])
 
+    # ISO 18646-2 verdict is evaluated PER STARTING POSE (each pose's Ap / Ao must be
+    # within limits with 100% convergence). Pooled values are reported as indicative only.
+    all_converged = successful_runs == len(results)
+    worst_pose_ap = max((row["Ap_m"] for row in scenario_iso_rows), default=float("nan"))
+    worst_pose_ao = max((row["Ao_deg"] for row in scenario_iso_rows), default=float("nan"))
+    ap_ok = bool(scenario_iso_rows) and all_converged and all(row["Ap_m"] < ap_limit for row in scenario_iso_rows)
+    ao_ok = bool(scenario_iso_rows) and all_converged and all(row["Ao_deg"] < ao_limit for row in scenario_iso_rows)
+
     print("\n" + "=" * 78)
     print("           ISO 18646-2 CLOSED-LOOP METROLOGICAL CERTIFICATION REPORT")
     print("=" * 78)
@@ -648,8 +661,9 @@ def run_batch_benchmark(
         iso_metrics["success_rate"] = success_rate_pct
         iso_metrics["successful_runs"] = successful_runs
         iso_metrics["total_runs"] = len(results)
-        ap_ok = (iso_metrics["Ap"] < ap_limit) and (successful_runs == len(results))
-        ao_ok = (iso_metrics["Ao_abs_deg"] < ao_limit) and (successful_runs == len(results))
+        print(f"  • ISO verdict (per starting pose) : Ap {'OK' if ap_ok else 'OUT OF SPEC'} (worst pose {worst_pose_ap:.4f} m < {ap_limit:.2f} m) | "
+              f"Ao {'OK' if ao_ok else 'OUT OF SPEC'} (worst pose {worst_pose_ao:.2f}° < {ao_limit:.1f}°)")
+        print("  --- Global summary (pooled starting poses, indicative, not an ISO per-pose metric) ---")
         print(f"  • Sample Population (n)           : {iso_metrics['n']} ({successful_runs}/{len(results)} converged = {success_rate_pct:.1f}%)")
         print(f"  • Position Accuracy (Ap)          : {iso_metrics['Ap']:.4f} m   (Requirement: < {ap_limit:.2f} m)")
         print(f"  • Orientation Accuracy (Ao)       : {iso_metrics['Ao_abs_deg']:.2f}°  (Requirement: < {ao_limit:.1f}°)")
@@ -663,10 +677,12 @@ def run_batch_benchmark(
         with open(iso_csv_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(["ISO 18646-2 Metric", "Value", "Unit", "Compliance Status"])
-            writer.writerow(["Position Accuracy (Ap)", f"{iso_metrics['Ap']:.4f}", "m", "COMPLIANT" if ap_ok else "OUT_OF_SPEC"])
-            writer.writerow(["Orientation Accuracy (Ao)", f"{iso_metrics['Ao_abs_deg']:.2f}", "deg", "COMPLIANT" if ao_ok else "OUT_OF_SPEC"])
-            writer.writerow(["Position Repeatability (Rp)", f"{iso_metrics['Rp']:.4f}", "m", "VERIFIED" if successful_runs == len(results) else "INCOMPLETE"])
-            writer.writerow(["Orientation Repeatability (Ro)", f"{iso_metrics['Ro_deg']:.2f}", "deg", "VERIFIED" if successful_runs == len(results) else "INCOMPLETE"])
+            writer.writerow(["Worst Per-Pose Position Accuracy (Ap, ISO verdict)", f"{worst_pose_ap:.4f}", "m", "COMPLIANT" if ap_ok else "OUT_OF_SPEC"])
+            writer.writerow(["Worst Per-Pose Orientation Accuracy (Ao, ISO verdict)", f"{worst_pose_ao:.2f}", "deg", "COMPLIANT" if ao_ok else "OUT_OF_SPEC"])
+            writer.writerow(["Position Accuracy (Ap, pooled poses, indicative)", f"{iso_metrics['Ap']:.4f}", "m", "INDICATIVE"])
+            writer.writerow(["Orientation Accuracy (Ao, pooled poses, indicative)", f"{iso_metrics['Ao_abs_deg']:.2f}", "deg", "INDICATIVE"])
+            writer.writerow(["Position Repeatability (Rp, pooled poses, indicative)", f"{iso_metrics['Rp']:.4f}", "m", "INDICATIVE"])
+            writer.writerow(["Orientation Repeatability (Ro, pooled poses, indicative)", f"{iso_metrics['Ro_deg']:.2f}", "deg", "INDICATIVE"])
             writer.writerow(["Radial Dispersion Std (Sl)", f"{iso_metrics['Sl']:.4f}", "m", "VERIFIED"])
             writer.writerow(["Angular Dispersion Std (So)", f"{iso_metrics['So_deg']:.2f}", "deg", "VERIFIED"])
             writer.writerow(["Convergence Success Rate", f"{success_rate_pct:.2f}", "%", "COMPLIANT" if successful_runs == len(results) else "OUT_OF_SPEC"])
@@ -696,6 +712,11 @@ def run_batch_benchmark(
             "y_max_m": Y_MAX,
         },
         "iso_18646_metrics": iso_metrics if iso_metrics else {},
+        "iso_18646_verdict_per_pose": {
+            "ap_compliant": ap_ok, "ao_compliant": ao_ok,
+            "worst_pose_ap_m": worst_pose_ap, "worst_pose_ao_deg": worst_pose_ao,
+            "note": "Official verdict is per starting pose (iso_metrics_by_scenario.csv); iso_18646_metrics (pooled) is indicative.",
+        },
         "scenarios": [
             {"name": s[0], "x0": s[1], "y0": s[2], "th0": s[3], "quadrant": s[4]}
             for s in scenarios

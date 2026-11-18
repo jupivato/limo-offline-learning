@@ -1004,7 +1004,7 @@ def generate_html_online_style(
         and math.isfinite(ap_val) and ap_val < ap_limit
         and math.isfinite(ao_val) and ao_val < ao_limit
     )
-    badge_text = "ISO 18646-2 COMPLIANT" if is_compliant else "ISO 18646-2 NON-COMPLIANT"
+    badge_text = ("GLOBAL SUMMARY WITHIN ISO LIMITS" if is_compliant else "GLOBAL SUMMARY OUT OF ISO LIMITS") + " (pooled poses, indicative; official verdict per pose)"
     badge_style = (
         "background: #dcffe4; color: #1a7f37; border: 1px solid #2da44e;"
         if is_compliant
@@ -1105,17 +1105,17 @@ def generate_html_online_style(
 
   <div class="kpi-row">
     <div class="kpi-card">
-      <div class="kpi-label">Position Accuracy (Ap)</div>
+      <div class="kpi-label">Position Accuracy (Ap) — global, poses regroupées</div>
       <div class="kpi-val">{ap_val:.4f} m</div>
       <div style="font-size: 12px; color: {'#1a7f37' if (math.isfinite(ap_val) and ap_val < ap_limit) else '#cf222e'};">Target: &lt; {ap_limit:.3f} m</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Orientation Accuracy (Ao)</div>
+      <div class="kpi-label">Orientation Accuracy (Ao) — global, poses regroupées</div>
       <div class="kpi-val">{ao_val:.2f}°</div>
       <div style="font-size: 12px; color: {'#1a7f37' if (math.isfinite(ao_val) and ao_val < ao_limit) else '#cf222e'};">Target: &lt; {ao_limit:.1f}°</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Repeatability (Rp)</div>
+      <div class="kpi-label">Repeatability (Rp) — global, poses regroupées</div>
       <div class="kpi-val">{rp_val:.4f} m</div>
       <div style="font-size: 12px; color: #586069;">Std Dev: {sl_val:.4f} m</div>
     </div>

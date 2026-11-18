@@ -112,28 +112,26 @@ class WeightedMSELoss(nn.Module):
         return (loss_lin + self.beta * loss_ang) / (1.0 + self.beta)
 
 
-def load_dataset_samples(csv_file_path: str) -> Tuple[List[List[float]], List[List[float]]]:
+def load_dataset_samples(csv_file_path: str) -> Tuple[List[List[float]], List[List[float]], List[int]]:
     """
-    Loads supervisory samples from dataset CSV and normalizes the 3 input features 
-    and 2 target velocities into [-1.0, +1.0].
+    Loads supervisory samples from dataset CSV, normalizes the 3 input features
+    and 2 target velocities into [-1.0, +1.0], and returns the `group_id` of every
+    sample (jittered copies share the group of their base state).
     """
     if not os.path.exists(csv_file_path):
-        candidates = [
-            os.path.join(_project_root, csv_file_path),
-            os.path.join(_project_root, "data", "dataset.csv")
-        ]
-        found = False
-        for c in candidates:
-            if os.path.exists(c):
-                csv_file_path = c
-                found = True
-                break
-        if not found:
+        candidate = os.path.join(_project_root, csv_file_path)
+        if not os.path.exists(candidate):
             raise FileNotFoundError(f"Dataset CSV not found: {csv_file_path}")
+        csv_file_path = candidate
 
-    inputs, targets = [], []
+    inputs, targets, groups = [], [], []
     with open(csv_file_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
+        if "group_id" not in (reader.fieldnames or []):
+            raise ValueError(
+                f"{csv_file_path} has no 'group_id' column (needed for a leak-free "
+                f"train/validation split). Regenerate it with: python3 src/generate_dataset.py"
+            )
         for row in reader:
             try:
                 xr = float(row.get("x_target_robot", row.get("x_r", 0.0)))
@@ -150,20 +148,41 @@ def load_dataset_samples(csv_file_path: str) -> Tuple[List[List[float]], List[Li
                 norm_v = max(-1.0, min(1.0, raw_v / V_MAX))
                 norm_w = max(-1.0, min(1.0, raw_w / W_MAX))
 
+                gid = int(row["group_id"])
                 inputs.append([in_0, in_1, in_2])
                 targets.append([norm_v, norm_w])
+                groups.append(gid)
             except (KeyError, ValueError):
                 continue
 
     if not inputs:
         raise ValueError(f"No valid data samples found in: {csv_file_path}")
 
-    return inputs, targets
+    return inputs, targets, groups
+
+
+def group_train_val_split(groups: List[int], train_fraction: float, seed: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Leak-free train/validation split: whole groups (a unique state and its jittered
+    copies) are assigned to one side. Groups are permuted with `seed`; when every
+    group has a single sample this is exactly a per-row random split.
+    """
+    rows_of: Dict[int, List[int]] = {}
+    for idx, gid in enumerate(groups):
+        rows_of.setdefault(gid, []).append(idx)
+    group_ids = list(rows_of.keys())
+    torch.manual_seed(seed)
+    gperm = torch.randperm(len(group_ids)).tolist()
+    n_train_groups = int(train_fraction * len(group_ids))
+    train_idx = [i for g in gperm[:n_train_groups] for i in rows_of[group_ids[g]]]
+    val_idx = [i for g in gperm[n_train_groups:] for i in rows_of[group_ids[g]]]
+    return torch.tensor(train_idx, dtype=torch.long), torch.tensor(val_idx, dtype=torch.long)
 
 
 def _train_with_torch(
     inputs: List[List[float]],
     targets: List[List[float]],
+    groups: List[int],
     weights_output_path: str,
     history_output_path: str,
     epochs: int,
@@ -194,13 +213,9 @@ def _train_with_torch(
     ww_all = ww_far + ww_near * near_dock
 
     total_samples = len(X)
-    train_size = int(float(train_cfg["val_split"]) * total_samples)
-    val_size = total_samples - train_size
-
     seed = int(train_cfg["seed"])
-    torch.manual_seed(seed)
-    perm = torch.randperm(total_samples)
-    train_idx, val_idx = perm[:train_size], perm[train_size:]
+    train_idx, val_idx = group_train_val_split(groups, float(train_cfg["val_split"]), seed)
+    train_size, val_size = len(train_idx), len(val_idx)
 
     train_loader = DataLoader(
         TensorDataset(X[train_idx], Y[train_idx], wv_all[train_idx], ww_all[train_idx]),
@@ -450,10 +465,11 @@ def train_offline(
     print(f"Primary Weights Out  : {weights_output_path}")
     print("=" * 78 + "\n")
 
-    inputs, targets = load_dataset_samples(dataset_path)
+    inputs, targets, groups = load_dataset_samples(dataset_path)
+    n_groups = len(set(groups))
 
     result = _train_with_torch(
-        inputs, targets, weights_output_path, history_output_path,
+        inputs, targets, groups, weights_output_path, history_output_path,
         epochs=epochs, batch_size=batch_size, beta=beta, use_bias=use_bias,
         train_cfg=train_cfg, hidden_size=hidden_size, use_scheduler=use_scheduler
     )
@@ -512,6 +528,9 @@ def train_offline(
         },
         "beta_reported_loss_only": beta,
         "val_split": float(train_cfg["val_split"]),
+        "split": "by group_id (jittered copies stay with their base state)",
+        "n_groups": n_groups,
+        "n_jittered_rows": len(inputs) - n_groups,
         "seed": int(train_cfg["seed"]),
         "hidden_size": hidden_size,
         "use_bias": use_bias,

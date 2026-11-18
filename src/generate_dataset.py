@@ -93,7 +93,7 @@ CLASS_V_EPS = float(_EXP["class_v_eps"])              # |v| <= this counts as "n
 CLASS_W_EPS = float(_EXP["class_w_eps"])              # |w| <= this counts as "no rotation" (rad/s)
 
 SAMPLES_PER_CLASS = int(_EXP["samples_per_class"])
-COLUMNS = ["x_target_robot", "y_target_robot", "theta_robot", "v_robot", "w_robot"]
+COLUMNS = ["x_target_robot", "y_target_robot", "theta_robot", "v_robot", "w_robot", "group_id"]
 
 ENIB_MANEUVER_NAMES = {
     1: "Class 1: Pure Forward Translation (v > 0, w = 0)",
@@ -106,6 +106,9 @@ ENIB_MANEUVER_NAMES = {
     8: "Class 8: Reverse Right Curve (v < 0, w > 0)",
     9: "Class 9: Terminal Docking Stop (v = 0, w = 0)",
 }
+
+
+JITTERED_COUNTS: Dict[int, int] = {}
 
 
 def recast_angle(angle_rad: float) -> float:
@@ -329,7 +332,7 @@ def generate_balanced_dataset(
 
     for m_id in range(1, 10):
         rng = random.Random(42 + m_id)
-        band_lists = [list(banded_pools[m_id][b].values()) for b in (0, 1, 2)]
+        band_lists = [[row + [tuple(row[:3])] for row in banded_pools[m_id][b].values()] for b in (0, 1, 2)]
         non_empty_bands = [b_list for b_list in band_lists if len(b_list) > 0]
 
         selected: List[List[float]] = []
@@ -353,12 +356,20 @@ def generate_balanced_dataset(
                 jx = round(base[0] + rng.gauss(0.0, 0.0005), 4)
                 jy = round(base[1] + rng.gauss(0.0, 0.0005), 4)
                 jth = round(recast_angle(base[2] + rng.gauss(0.0, 0.0005)), 4)
-                selected.append([jx, jy, jth, base[3], base[4]])
+                selected.append([jx, jy, jth, base[3], base[4], base[5]])  # jittered copy inherits the base group
 
+        n_unique_total = sum(len(b) for b in non_empty_bands) if non_empty_bands else 0
+        n_jitter = max(0, min(len(selected), samples_per_class) - n_unique_total)
+        JITTERED_COUNTS[m_id] = n_jitter
         balanced_samples.extend(selected[:samples_per_class])
         final_counts[m_id] = len(selected[:samples_per_class])
 
     random.Random(42).shuffle(balanced_samples)
+    # group_id: one id per unique state; jittered copies share the id of their base
+    # state so that train/validation splits can keep a whole group on one side.
+    _gid: Dict[Tuple[float, float, float], int] = {}
+    for row in balanced_samples:
+        row[5] = _gid.setdefault(row[5], len(_gid))
     return balanced_samples, final_counts
 
 
@@ -403,7 +414,7 @@ def build_dataset(
     for m_id in range(1, 10):
         cnt = class_counts[m_id]
         pct = (cnt / float(len(samples))) * 100.0
-        print(f"  {ENIB_MANEUVER_NAMES[m_id]:<58} : {cnt:6d} ({pct:5.2f}%)")
+        print(f"  {ENIB_MANEUVER_NAMES[m_id]:<58} : {cnt:6d} ({pct:5.2f}%) | jittered copies: {JITTERED_COUNTS.get(m_id, 0)}")
     print("-" * 78)
     print(f"Successfully generated {len(samples):,} samples in: {resolved_path}\n")
 
