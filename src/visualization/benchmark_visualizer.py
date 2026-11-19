@@ -221,7 +221,7 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
         trials.append({
             "index": idx,
             "name": name,
-            "scenario_name": scenario_name_lookup.get(idx, f"Session {idx}"),
+            "scenario_name": scenario_name_lookup.get(_scenario_id_from_name(name, idx), f"Session {idx}"),
             "session_label": f"Session {idx}",
             "path": path,
             "quadrant": quad,
@@ -245,6 +245,12 @@ def load_benchmark_trials(batch_dir: str) -> List[Dict[str, Any]]:
         })
 
     return trials
+
+
+def _scenario_id_from_name(name: str, fallback: int) -> int:
+    """Scenario number taken from the file name (run_<N>_q<M>); falls back to the list position."""
+    m = re.search(r"run_(\d+)_q\d+", name.lower())
+    return int(m.group(1)) if m else fallback
 
 
 def compute_iso_from_trials(trials: List[Dict[str, Any]]) -> Dict[str, Any]:

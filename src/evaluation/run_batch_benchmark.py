@@ -466,13 +466,16 @@ def run_batch_benchmark(
         scenarios = CANONICAL_TEST_SCENARIOS
 
     now = datetime.now()
-    timestamp_folder = now.strftime("test_%Y_%m_%d_%S_%M_%H")
+    timestamp_folder = now.strftime("test_%Y_%m_%d_%H_%M_%S")
 
+    if output_dir and not os.path.isabs(output_dir):
+        output_dir = os.path.join(_project_root, output_dir)  # relative to the project root, not the CWD
     base_name = os.path.basename(os.path.normpath(output_dir)) if output_dir else ""
     if output_dir and (base_name.startswith("test_") or base_name.startswith("relatorio")):
         test_dir = output_dir
     else:
-        base_eval_dir = output_dir if (output_dir and output_dir != "data/evaluation/batch_run") else "data/evaluation"
+        legacy_abs = os.path.join(_project_root, "data", "evaluation", "batch_run")
+        base_eval_dir = output_dir if (output_dir and os.path.normpath(output_dir) != legacy_abs) else os.path.join(_project_root, "data", "evaluation")
         test_dir = os.path.join(base_eval_dir, timestamp_folder)
 
     data_dir = os.path.join(test_dir, "data")
@@ -635,8 +638,9 @@ def run_batch_benchmark(
             writer = csv.DictWriter(f, fieldnames=list(scenario_iso_rows[0].keys()))
             writer.writeheader()
             writer.writerows(scenario_iso_rows)
-        os.makedirs("calculus", exist_ok=True)
-        shutil.copy2(scen_csv_path, os.path.join("calculus", "iso_metrics_by_scenario.csv"))
+        calculus_dir = os.path.join(_project_root, "calculus")
+        os.makedirs(calculus_dir, exist_ok=True)
+        shutil.copy2(scen_csv_path, os.path.join(calculus_dir, "iso_metrics_by_scenario.csv"))
 
     trials_for_iso = [{"xf": r["xf"], "yf": r["yf"], "thf": r["thf"]} for r in results]
     iso_metrics = compute_iso_18646_metrics(trials_for_iso, xc=0.0, yc=0.0, oc=0.0)
@@ -760,16 +764,24 @@ def run_batch_benchmark(
             print(f"[Visualizer] Plot generation notice: {e}")
 
         try:
-            legacy_dir = "data/evaluation/batch_run"
+            # Legacy mirror of the latest campaign. Previous contents are MOVED (never
+            # deleted) to batch_run/_previous_<timestamp>/ so that suites never mix.
+            legacy_dir = os.path.join(_project_root, "data", "evaluation", "batch_run")
             os.makedirs(legacy_dir, exist_ok=True)
+            old_files = [fn for fn in os.listdir(legacy_dir) if os.path.isfile(os.path.join(legacy_dir, fn))]
+            if old_files:
+                archive = os.path.join(legacy_dir, f"_previous_{timestamp_folder}")
+                os.makedirs(archive, exist_ok=True)
+                for fn in old_files:
+                    shutil.move(os.path.join(legacy_dir, fn), os.path.join(archive, fn))
             shutil.copy2(os.path.join(data_dir, "iso_18646_metrics.csv"), os.path.join(legacy_dir, "iso_18646_metrics.csv"))
             shutil.copy2(params_path, os.path.join(legacy_dir, "params.json"))
             for fn in os.listdir(data_dir):
                 shutil.copy2(os.path.join(data_dir, fn), os.path.join(legacy_dir, fn))
             for fn in os.listdir(images_dir):
                 shutil.copy2(os.path.join(images_dir, fn), os.path.join(legacy_dir, fn))
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[Warning] Could not refresh legacy mirror {legacy_dir}: {exc}")
 
     print("=" * 78 + "\n")
     return params

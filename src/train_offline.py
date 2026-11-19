@@ -432,6 +432,8 @@ def train_offline(
     weights_output_path = weights_output_path or net_cfg["primary_weights_path"]
     history_output_path = history_output_path or net_cfg["history_path"]
     epochs = int(epochs if epochs is not None else net_cfg["epochs"])
+    if epochs < 1:
+        raise ValueError(f"epochs must be >= 1 (got {epochs})")
     batch_size = int(batch_size if batch_size is not None else net_cfg["batch_size"])
     beta = float(beta if beta is not None else net_cfg["beta"])
     hidden_size = int(hidden_size if hidden_size is not None else net_cfg["hidden_size"])
@@ -482,7 +484,7 @@ def train_offline(
         print(f"[Success] Synchronized mirror saved to: {alt_path}")
 
     now = datetime.now()
-    timestamp_folder = now.strftime("training_%Y_%m_%d_%S_%M_%H")
+    timestamp_folder = now.strftime("training_%Y_%m_%d_%H_%M_%S")
     models_dir = os.path.dirname(weights_output_path) or os.path.join(_project_root, "models")
     archive_dir = os.path.join(models_dir, timestamp_folder)
     os.makedirs(archive_dir, exist_ok=True)

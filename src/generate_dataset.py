@@ -20,10 +20,11 @@ ENIB / CERV / Lab-STICC robotics laboratory (Prof. Patrick Hénaff):
 
 Key Improvements:
 -----------------
-1. Restorative Deceleration Inside 8 cm: The braking ramp does NOT vanish at
-   the 8 cm evaluation boundary. It sustains restorative proportional velocity
-   down to an inner capture core (d_stop_internal = 1.2 cm, angle = 1.1 deg),
-   achieving 720/720 (100%) closed-loop convergence for the expert supervisor.
+1. Restorative Deceleration Inside the Dock: The braking ramp does NOT vanish at
+   the docking boundary (`d_stop_outer`). Inside the core (`d_align`) the expert
+   keeps restorative proportional velocity down to an inner capture core
+   (`d_stop_internal`, `d_stop_angle_internal`), so that closed-loop simulations
+   of the expert converge to the dock.
 2. Continuous Turning Law at +/-180 deg: Eliminates sign-flipping chattering
    around +/-pi and corrects the reverse-corridor heading feedback sign.
 3. Full Spatial & Angular Coverage Behind the Robot: Populates pivot maneuvers

@@ -170,10 +170,10 @@ def compute_integral_errors(csv_path: str) -> Dict[str, float]:
         itae += mid_t * mid_e * dt
 
     return {
-        "IAE": round(iae, 2),
-        "ISE": round(ise, 2),
-        "ITSE": round(itse, 2),
-        "ITAE": round(itae, 2)
+        "IAE": round(iae, 4),
+        "ISE": round(ise, 4),
+        "ITSE": round(itse, 4),
+        "ITAE": round(itae, 4)
     }
 
 
@@ -238,9 +238,10 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
         candidate_in = os.path.join(_project_root, input_dir)
         if os.path.exists(candidate_in):
             input_dir = candidate_in
-    if not os.path.isabs(output_dir) and not os.path.exists(output_dir):
-        output_dir = os.path.join(_project_root, output_dir)
+    if not os.path.isabs(output_dir):
+        output_dir = os.path.join(_project_root, output_dir)  # reports always go under the project root
 
+    cfg = load_config()
     csv_files = glob.glob(os.path.join(input_dir, "*.csv"))
     if not csv_files and os.path.isdir(os.path.join(input_dir, "data")):
         input_dir = os.path.join(input_dir, "data")
@@ -264,7 +265,7 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
     trials_by_scenario = defaultdict(list)
 
     for path in sorted(csv_files):
-        parsed = parse_final_pose(path)
+        parsed = parse_final_pose(path, cfg=cfg)
         if parsed:
             integ = compute_integral_errors(path)
             parsed.update(integ)

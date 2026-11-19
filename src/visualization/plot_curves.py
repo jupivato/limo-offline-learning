@@ -69,8 +69,7 @@ def plot_training_history(
     train_loss = history.get("train_loss", [])
     val_loss = history.get("val_loss", [])
     lr_history = history.get("learning_rate", history.get("lr", []))
-    if not lr_history or len(lr_history) != len(epochs):
-        lr_history = [0.001] * len(epochs)
+    lr_recorded = bool(lr_history) and len(lr_history) == len(epochs)
 
     if not epochs or not train_loss:
         raise ValueError("Training history contains no valid epoch data.")
@@ -96,8 +95,8 @@ def plot_training_history(
         ax1.scatter([best_epoch], [best_val], color="#2ca02c", s=80, zorder=5,
                     label=f"Best Val: {best_val:.6f} (Epoch {best_epoch})")
 
-        opt_name = history.get("optimizer", "SGD")
-        opt_desc = "AdamW" if "ADAMW" in str(opt_name).upper() else "Pure SGD"
+        opt_name = str(history.get("optimizer", "unknown optimizer"))
+        opt_desc = "AdamW" if "ADAMW" in opt_name.upper() else ("SGD" if "SGD" in opt_name.upper() else opt_name)
 
         ax1.set_ylabel("Mean Squared Error (MSE)", fontsize=11, fontweight="bold")
         ax1.set_title(f"Supervised Learning Convergence — PioneerNN ({opt_desc})",
@@ -107,11 +106,16 @@ def plot_training_history(
         # Subplot 2: Learning Rate Schedule
         ax2.set_facecolor("#fafbfc")
         ax2.grid(True, linestyle="--", alpha=0.6, color="#cbd5e1")
-        ax2.plot(epochs, lr_history, label=f"Learning Rate ({opt_desc})", color="#9467bd", linewidth=1.8)
-        ax2.set_yscale("log")
+        if lr_recorded:
+            ax2.plot(epochs, lr_history, label=f"Learning Rate, hidden layer ({opt_desc})", color="#9467bd", linewidth=1.8)
+            ax2.set_yscale("log")
+        else:
+            ax2.text(0.5, 0.5, "Learning rate not recorded in this history file",
+                     ha="center", va="center", transform=ax2.transAxes, fontsize=11, color="#64748b")
         ax2.set_xlabel("Training Epoch", fontsize=11, fontweight="bold")
-        ax2.set_ylabel("Learning Rate (LR)", fontsize=11, fontweight="bold")
-        ax2.legend(loc="upper right", framealpha=0.95, facecolor="#ffffff", edgecolor="#e2e8f0", fontsize=10)
+        ax2.set_ylabel("LR (hidden layer)", fontsize=11, fontweight="bold")
+        if lr_recorded:
+            ax2.legend(loc="upper right", framealpha=0.95, facecolor="#ffffff", edgecolor="#e2e8f0", fontsize=10)
 
         plt.tight_layout()
         plt.savefig(png_path, dpi=300)

@@ -135,6 +135,9 @@ ros2 launch limo_base limo_base.launch.py
 > [NOTE]
 > Ce terminal doit rester ouvert et en cours d'exécution pendant toute la durée des essais.
 
+> [TIP]
+> **Topic d'odométrie :** par défaut (`ros2_and_safety.odom_topic = "auto"`), le contrôleur et `show_pose.py` utilisent le premier topic disponible dans l'ordre `/odom`, puis `/wheel/odom`. Si le robot publie les deux, fixez le topic voulu dans `config.json` (ex. `"odom_topic": "/odom"`) pour garantir que tous les outils lisent la même odométrie.
+
 ---
 
 ### Terminal 2 : Téléopération au Clavier
