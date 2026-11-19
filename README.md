@@ -291,14 +291,17 @@ python3 src/evaluation/run_autonomous.py \
     --target 0.0 0.0 0.0
 ```
 
-#### Campagne de Certification Complète ISO 18646-2 :
+#### Campagne de Mesure ISO 18646-2 (suite `iso` par défaut) :
 ```bash
-# Mode simulation cinématique rapide (sans besoin d'ouvrir Gazebo) :
-python3 src/evaluation/run_batch_benchmark.py --suite canonical
+# Mesure sous Gazebo 3D (pose atteinte = vérité terrain du simulateur) :
+python3 src/evaluation/run_batch_benchmark.py --gazebo
 
-# Ou directement connecté au simulateur Gazebo 3D :
-python3 src/evaluation/run_batch_benchmark.py --suite extended --gazebo
+# Vérification fonctionnelle rapide en simulation cinématique (sans Gazebo) :
+python3 src/evaluation/run_batch_benchmark.py --repeats 1
+
+# Autres suites disponibles : --suite canonical | extended | report | grid720
 ```
+*(Suite `iso` : trajet droit + trajet rectangulaire (4 coins) + 8 poses canoniques, 10 répétitions chacune depuis la même pose initiale ; voir la section « Métriques ISO 18646-2 ».)*
 
 ---
 
@@ -326,18 +329,43 @@ Le module `src/visualization/` fournit l'ensemble des diagnostics scientifiques 
 
 ---
 
-## Certification Métrologique ISO 18646-2
+## Métriques ISO 18646-2 : Formules et Protocole
 
-La norme internationale **ISO 18646-2** (*Robots de service - Navigation des robots mobiles terrestres : Précision et répétabilité de pose*) régit l'évaluation du système :
+Les caractéristiques de pose sont calculées **avec les formules de la norme ISO 18646-2** (*Robots de service — Navigation des robots mobiles terrestres*), pour chaque **pose commandée** atteinte $n$ fois **depuis la même pose initiale** :
 
-- **Précision de Positionnement ($A_p$)** : Distance euclidienne entre le barycentre des arrivées et la cible nominale :
-  $$A_p = \sqrt{(\bar{x} - x_{\text{cible}})^2 + (\bar{y} - y_{\text{cible}})^2}$$
-- **Répétabilité de Positionnement ($R_p$)** : Rayon de dispersion à $3\sigma$ des points finaux autour du barycentre :
-  $$R_p = \bar{l} + 3 S_l$$
-- **Précision d'Orientation ($A_o$) & Répétabilité ($R_o$)** : Erreur angulaire absolue moyenne et dispersion à $3\sigma$.
-- **Validation Stationnaire (Dwell Time)** : Vérification de l'absence de micro-oscillations motrices ($< 5\text{ mm}$, vitesses nulles) pendant au moins 30 secondes au quai $(0, 0, 0)$.
+- **Précision de position** : $A_p = \sqrt{(\bar{x} - x_c)^2 + (\bar{y} - y_c)^2}$, distance entre le barycentre des poses atteintes et la pose commandée.
+- **Précision d'orientation** : $A_o = \bar{z}$, avec $z_j = \text{recast}(o_j - o_c)$ dans $(-180°, +180°]$. C'est la **moyenne signée** de l'écart angulaire (on rapporte $|\bar{z}|$), et **non** la moyenne des valeurs absolues : des écarts de $+5°$ et $-5°$ donnent $A_o = 0$.
+- **Répétabilité de position** : $R_p = \bar{l} + 3 S_l$, où $l_j$ est la distance de chaque pose atteinte au barycentre et $S_l$ l'écart-type ($n-1$).
+- **Répétabilité d'orientation** : $R_o = 3 S_o$, avec $S_o$ l'écart-type ($n-1$) des $z_j$.
 
-> **Verdict officiel par pose de départ.** Conformément à la norme, $A_p$, $R_p$, $A_o$ et $R_o$ sont calculés **pour chaque pose de départ répétée** (`iso_metrics_by_scenario.csv`) et le verdict de conformité exige que **chaque pose** respecte les limites ($A_p < 0.25$ m, $A_o < 15^\circ$) avec 100 % de convergence. Les valeurs « globales » ou « par quadrant » regroupent des poses différentes : elles sont fournies à titre **indicatif** (colonne `aggregation = pooled_non_iso`) et peuvent masquer une pose moins précise. Le temps de maintien de 30 s est mesuré en temps réel (horloge murale) sous Gazebo et sur le robot.
+### Protocole appliqué (`--suite iso`, valeurs dans `config.json` → `iso_protocol`)
+
+| Exigence de la norme | Implémentation |
+| :--- | :--- |
+| Système de mesure externe | **Gazebo** : la pose atteinte est lue dans le simulateur (`gz model -p`, vérité terrain). Le contrôleur, lui, navigue avec sa propre odométrie `/odom`, comme sur le robot réel. L'odométrie est enregistrée à côté pour quantifier sa dérive. **Robot réel** : mesure manuelle (voir ci-dessous). |
+| $n$ visites depuis la même pose initiale | `repeats = 10`, bruit de pose initiale `0.0` (même pose). |
+| Trajet droit, rectangulaire et composite | Trajet droit de 2 m, trajet rectangulaire de 2 m × 2 m (4 poses commandées, pose mesurée à chaque coin après `waypoint_settle_time = 3 s` d'immobilité) et les 8 poses canoniques d'amarrage. Le **trajet composite n'est pas implémenté** : sa géométrie n'est pas définie dans l'extrait de la norme disponible. |
+| Rapport du moyen de mesure | `measurement_source` dans `params.json` et dans `iso_measurements.csv`. |
+
+**Limites d'acceptation.** La norme définit les formules, **pas de seuils**. Les limites $A_p < 0.25$ m et $A_o < 15°$ sont des **limites du projet** (`docking_and_iso`). Le verdict est évalué **par pose commandée** (`iso_metrics_by_scenario.csv`) ; les valeurs globales regroupent des poses différentes et restent **indicatives**.
+
+**Simulation cinématique.** Elle est déterministe : avec la même pose initiale, toutes les répétitions sont identiques ($R_p = R_o = 0$). Elle sert de vérification fonctionnelle rapide, pas de mesure ISO.
+
+**Validation stationnaire (projet).** 30 s d'immobilité dans l'enveloppe d'amarrage, mesurées en temps réel, à la dernière pose commandée.
+
+### Fichiers produits
+
+- `data/iso_measurements.csv` : une ligne par pose atteinte (pose commandée, pose mesurée, pose odométrique, pose initiale mesurée).
+- `data/iso_metrics_by_scenario.csv` : $A_p$, $R_p$, $A_o$, $R_o$ par pose commandée.
+- `python3 calculus/calculate_iso_metrics.py --dir data/evaluation/test_...` recalcule les métriques à partir de `iso_measurements.csv` → `calculus/iso_metrics_by_point.csv`.
+
+### Robot réel : mesure manuelle
+
+Remplir une copie de `docs/iso_manual_measurements_template.csv` (une ligne par essai : pose commandée `xc, yc, oc_deg`, pose mesurée au sol `x, y, theta_deg`, et facultativement la pose odométrique affichée), puis :
+
+```bash
+python3 calculus/calculate_iso_metrics.py --manual mes_mesures.csv
+```
 
 ---
 

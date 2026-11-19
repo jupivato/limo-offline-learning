@@ -230,6 +230,98 @@ def parse_final_pose(csv_path: str, cfg: Optional[Dict[str, Any]] = None) -> Opt
         return None
 
 
+def evaluate_measurements_csv(measurements_csv: str, output_dir: str = "calculus") -> List[Dict[str, Any]]:
+    """
+    Computes the ISO 18646-2 pose characteristics from a MEASUREMENT TABLE: one row
+    per attained pose, measured by an external system (Gazebo ground truth written by
+    the benchmark as `iso_measurements.csv`, or poses measured by hand on the real
+    robot, see docs/iso_manual_measurements_template.csv).
+
+    Required columns : point, rep, xc, yc, oc_deg, x, y, theta_deg
+    Optional columns : x_odom, y_odom, theta_odom_deg (odometry estimate -> drift),
+                       reached (True/False; empty x/y means not reached)
+
+    Rows are grouped by `point` (same command pose reached from the same initial
+    pose); Ap, Ao, Rp, Ro are computed per point with compute_iso_18646_metrics.
+    """
+    if not os.path.isabs(output_dir):
+        output_dir = os.path.join(_project_root, output_dir)
+    with open(measurements_csv, "r", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    required = {"point", "xc", "yc", "oc_deg", "x", "y", "theta_deg"}
+    if not rows or not required.issubset(rows[0].keys()):
+        raise ValueError(f"{measurements_csv}: needs columns {sorted(required)} (got {list(rows[0].keys()) if rows else 'no rows'})")
+
+    def _f(v: Any) -> Optional[float]:
+        try:
+            return float(str(v).replace(",", "."))
+        except (TypeError, ValueError):
+            return None
+
+    order: List[str] = []
+    by_point: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        if r["point"] not in by_point:
+            order.append(r["point"])
+        by_point[r["point"]].append(r)
+
+    summary: List[Dict[str, Any]] = []
+    pooled: List[Dict[str, float]] = []
+    print("\n" + "=" * 78)
+    print("--- ISO 18646-2 POSE CHARACTERISTICS PER COMMAND POSE (measured attained poses) ---")
+    print(f"Source: {measurements_csv}")
+    print("=" * 78)
+    for point in order:
+        grp = by_point[point]
+        xc, yc, oc_deg = _f(grp[0]["xc"]), _f(grp[0]["yc"]), _f(grp[0]["oc_deg"])
+        measured = []
+        drifts = []
+        for r in grp:
+            x, y, th = _f(r["x"]), _f(r["y"]), _f(r["theta_deg"])
+            reached = str(r.get("reached", "True")).strip().lower() not in ("false", "0", "no", "nao", "não")
+            if x is None or y is None or th is None or not reached:
+                continue
+            measured.append({"xf": x, "yf": y, "thf": math.radians(th)})
+            pooled.append({"xf": x - xc, "yf": y - yc, "thf": recast_angle(math.radians(th - oc_deg))})
+            xo, yo = _f(r.get("x_odom")), _f(r.get("y_odom"))
+            if xo is not None and yo is not None:
+                drifts.append(math.hypot(xo - x, yo - y))
+        m = compute_iso_18646_metrics(measured, xc=xc, yc=yc, oc=math.radians(oc_deg)) if measured else None
+        if m is None:
+            print(f"  • {point:<44s} : no valid measured pose")
+            continue
+        row = {
+            "point": point, "xc": xc, "yc": yc, "oc_deg": oc_deg,
+            "n_rows": len(grp), "n_measured": m["n"],
+            "Ap_m": round(m["Ap"], 4), "Rp_m": round(m["Rp"], 4),
+            "Ao_deg": round(m["Ao_abs_deg"], 2), "Ao_signed_deg": round(m["Ao_deg"], 2),
+            "Ro_deg": round(m["Ro_deg"], 2), "Sl_m": round(m["Sl"], 4), "So_deg": round(m["So_deg"], 2),
+            "x_bar": round(m["x_bar"], 4), "y_bar": round(m["y_bar"], 4),
+            "mean_odom_drift_m": round(sum(drifts) / len(drifts), 4) if drifts else "",
+        }
+        summary.append(row)
+        drift_txt = f" | odom drift {row['mean_odom_drift_m']*100:.1f}cm" if drifts else ""
+        print(f"  • {point:<44s} (n={m['n']}/{len(grp)}) : Ap={m['Ap']*100:.2f}cm | Rp={m['Rp']*100:.2f}cm | "
+              f"Ao={m['Ao_abs_deg']:.2f}° | Ro={m['Ro_deg']:.2f}°{drift_txt}")
+
+    if pooled:
+        g = compute_iso_18646_metrics(pooled, 0.0, 0.0, 0.0)
+        print("-" * 78)
+        print(f"Pooled deviations over all points (indicative, not ISO per-pose): n={g['n']} | "
+              f"Ap={g['Ap']*100:.2f}cm | Rp={g['Rp']*100:.2f}cm | Ao={g['Ao_abs_deg']:.2f}° | Ro={g['Ro_deg']:.2f}°")
+    print("=" * 78)
+
+    if summary:
+        os.makedirs(output_dir, exist_ok=True)
+        out_csv = os.path.join(output_dir, "iso_metrics_by_point.csv")
+        with open(out_csv, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(summary[0].keys()))
+            writer.writeheader()
+            writer.writerows(summary)
+        print(f"[Success] Per-point ISO 18646-2 table exported to: {out_csv}")
+    return summary
+
+
 def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "calculus") -> None:
     """
     Scans telemetry CSV files in a directory, computes ISO metrics, and exports reports.
@@ -249,6 +341,14 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
     if not csv_files and os.path.isdir(os.path.join(input_dir, "relatorio_testes_simulacao", "data")):
         input_dir = os.path.join(input_dir, "relatorio_testes_simulacao", "data")
         csv_files = glob.glob(os.path.join(input_dir, "*.csv"))
+
+    measurements_csv = os.path.join(input_dir, "iso_measurements.csv")
+    has_measurements = os.path.exists(measurements_csv)
+    if has_measurements:
+        # Attained poses measured by the external system (Gazebo ground truth): this is
+        # the ISO 18646-2 source of truth; the odometry-log analysis below only adds
+        # integral errors and is not used for Ap / Ao / Rp / Ro.
+        evaluate_measurements_csv(measurements_csv, output_dir=output_dir)
 
     # Exclude generated metric summaries and aggregated files to process trial runs only
     csv_files = [
@@ -293,6 +393,10 @@ def evaluate_directory(input_dir: str = "data/evaluation", output_dir: str = "ca
         writer = csv.DictWriter(f, fieldnames=list(trials[0].keys()))
         writer.writeheader()
         writer.writerows(trials)
+
+    if has_measurements:
+        print(f"[calculate_iso_metrics] Integral errors exported to {trials_csv}; ISO metrics taken from {measurements_csv}.")
+        return
 
     # 2. Compute per-starting-pose (scenario) ISO 18646-2 metrics (Clause 4.2 Unidirectional)
     scenario_summary = []
@@ -401,6 +505,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ISO 18646-2 Metrological Calculation Engine.")
     parser.add_argument("--dir", type=str, default="data/evaluation", help="Directory containing CSV logs")
     parser.add_argument("--outdir", type=str, default="calculus", help="Output directory for reports")
+    parser.add_argument("--manual", type=str, default=None,
+                        help="Measurement table (e.g. poses measured by hand on the real robot); "
+                             "see docs/iso_manual_measurements_template.csv")
     args = parser.parse_args()
 
-    evaluate_directory(input_dir=args.dir, output_dir=args.outdir)
+    if args.manual:
+        evaluate_measurements_csv(args.manual, output_dir=args.outdir)
+    else:
+        evaluate_directory(input_dir=args.dir, output_dir=args.outdir)

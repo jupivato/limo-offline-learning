@@ -21,7 +21,7 @@ import sys
 import math
 import time
 import threading
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _project_root not in sys.path:
@@ -239,6 +239,37 @@ class LimoROS2Interface(Node):
             if age > timeout:
                 return False
             return all(math.isfinite(p) for p in self._position)
+
+    def get_gazebo_ground_truth_pose(self, model_name: Optional[str] = None) -> Optional[Tuple[float, float, float]]:
+        """
+        Returns the TRUE pose (x, y, yaw) of the robot model in the Gazebo world,
+        read with `gz model -m <name> -p` (output: "x y z roll pitch yaw").
+
+        This plays the role of the external measurement system required by
+        ISO 18646-2: the controller keeps navigating with its own wheel odometry
+        (/odom), while the attained pose used for the metrics is measured here.
+        Returns None if the pose cannot be read.
+        """
+        import subprocess
+        name = model_name or self.default_gazebo_model
+        try:
+            res = subprocess.run(["gz", "model", "-m", name, "-p"], capture_output=True, text=True, timeout=3.0)
+        except Exception as exc:
+            print(f"[LimoROS2Interface] WARNING: cannot query Gazebo ground truth ({exc}).")
+            return None
+        values = []
+        for token in (res.stdout or "").replace(",", " ").split():
+            try:
+                values.append(float(token))
+            except ValueError:
+                continue
+        if res.returncode != 0 or len(values) < 6:
+            print(f"[LimoROS2Interface] WARNING: unexpected 'gz model -p' output for '{name}': {res.stdout!r} {res.stderr!r}")
+            return None
+        x, y, _z, _roll, _pitch, yaw = values[-6:]
+        if not all(math.isfinite(v) for v in (x, y, yaw)):
+            return None
+        return x, y, math.atan2(math.sin(yaw), math.cos(yaw))
 
     def reset_pose(self, x0: float, y0: float, theta0: float) -> None:
         """

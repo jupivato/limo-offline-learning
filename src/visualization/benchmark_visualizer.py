@@ -310,6 +310,42 @@ def compute_iso_from_trials(trials: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def compute_iso_from_measurements(measurements_csv: str) -> Dict[str, Any]:
+    """
+    Pooled (indicative) indicators computed on the DEVIATIONS of each measured attained
+    pose from its own command pose, read from `iso_measurements.csv` (written by the
+    benchmark). Returns {} if the file does not exist.
+    """
+    if not os.path.exists(measurements_csv):
+        return {}
+    from calculus.calculate_iso_metrics import compute_iso_18646_metrics
+    with open(measurements_csv, "r", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    samples = []
+    n_reached = 0
+    for r in rows:
+        if r.get("x", "") == "":
+            continue
+        reached = str(r.get("reached", "True")).lower() == "true"
+        n_reached += int(reached)
+        samples.append({
+            "xf": float(r["x"]) - float(r["xc"]),
+            "yf": float(r["y"]) - float(r["yc"]),
+            "thf": recast_angle(math.radians(float(r["theta_deg"]) - float(r["oc_deg"]))),
+        })
+    m = compute_iso_18646_metrics(samples, 0.0, 0.0, 0.0) if samples else None
+    if not m:
+        return {}
+    return {
+        "n": len(rows), "n_success": n_reached,
+        "x_bar": m["x_bar"], "y_bar": m["y_bar"],
+        "Ap": m["Ap"], "Ao_deg": m["Ao_abs_deg"], "Rp": m["Rp"], "Ro_deg": m["Ro_deg"],
+        "Sl": m["Sl"], "So_deg": m["So_deg"],
+        "success_rate": (n_reached / len(rows)) * 100.0 if rows else 0.0,
+        "measurement_source": rows[0].get("source", ""),
+    }
+
+
 def _format_deg_360(rad: float) -> str:
     """Formats angle in [0, 360) degrees for unambiguous report headings."""
     d = (math.degrees(rad) + 360.0) % 360.0
@@ -826,7 +862,7 @@ def regenerate_session_plots(batch_dir: str, output_dir: Optional[str] = None) -
     out_dir = output_dir if output_dir else batch_dir
     os.makedirs(out_dir, exist_ok=True)
     for path in csvs:
-        if "iso_18646_metrics" in path:
+        if "iso" in os.path.basename(path).lower():  # metric tables, not trial telemetry
             continue
         base_name = os.path.splitext(os.path.basename(path))[0]
         png_path = os.path.join(out_dir, base_name + ".png")
@@ -1294,6 +1330,13 @@ def generate_all_evaluation_reports(
         return
 
     iso_metrics = compute_iso_from_trials(trials)
+    measured_iso = compute_iso_from_measurements(os.path.join(batch_dir, "iso_measurements.csv"))
+    if measured_iso:
+        # Prefer attained poses measured by the external system (Gazebo ground truth)
+        # over the last odometry sample of each log.
+        measured_iso["n_sessions"] = iso_metrics.get("n_sessions", len(trials))
+        measured_iso["n_sessions_success"] = iso_metrics.get("n_sessions_success", 0)
+        iso_metrics = measured_iso
     img_dir = output_images_dir if output_images_dir else batch_dir
     os.makedirs(img_dir, exist_ok=True)
 
