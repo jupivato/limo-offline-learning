@@ -64,7 +64,7 @@
     "hidden_size": 1000,
     "output_size": 2,
     "use_bias": true,
-    "epochs": 60,
+    "epochs": 35,
     "batch_size": 256,
     "optimizer": "adamw",
     "momentum": 0.9,

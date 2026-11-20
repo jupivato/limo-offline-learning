@@ -121,16 +121,18 @@ EXTENDED_TEST_SCENARIOS = [
     ("Test 20 - Q4 Long Oblique",    3.0, -1.8, -round(3*math.pi/4, 3), 4),
 ]
 
-# 3. Report Test Suite (4 Symmetric Diagonal Poses + 4 On-Axis Poses)
+# 3. Report Test Suite at 1.5 m (4 symmetric diagonal poses + 4 on-axis poses).
+#    Diagonals at ±135°: (1.5, 1.5) and (1.5, -1.5) face the centre, (-1.5, -1.5)
+#    and (-1.5, 1.5) have their back to the centre; on-axis poses at 90° to the axis.
 REPORT_TEST_SCENARIOS = [
-    ("Test 1 - Diag Q1 (2,2) Frente p/ Centro (225°)",    2.0,  2.0, -3.0 * math.pi / 4.0, 1),
-    ("Test 2 - Diag Q4 (2,-2) Frente p/ Centro (135°)",   2.0, -2.0,  3.0 * math.pi / 4.0, 4),
-    ("Test 3 - Diag Q3 (-2,-2) Costas p/ Centro (225°)", -2.0, -2.0, -3.0 * math.pi / 4.0, 3),
-    ("Test 4 - Diag Q2 (-2,2) Costas p/ Centro (135°)",  -2.0,  2.0,  3.0 * math.pi / 4.0, 2),
-    ("Test 5 - Eixo +X (2,0) a 90°",                      2.0,  0.0,  math.pi / 2.0,       1),
-    ("Test 6 - Eixo -X (-2,0) a 270°",                   -2.0,  0.0, -math.pi / 2.0,       2),
-    ("Test 7 - Eixo +Y (0,2) a 0°",                       0.0,  2.0,  0.0,                 1),
-    ("Test 8 - Eixo -Y (0,-2) a 180°",                    0.0, -2.0,  math.pi,             4),
+    ("Pose 1 - Diag Q1 (1.5, 1.5) facing centre (-135°)",   1.5,  1.5, -3.0 * math.pi / 4.0, 1),
+    ("Pose 2 - Diag Q4 (1.5, -1.5) facing centre (135°)",   1.5, -1.5,  3.0 * math.pi / 4.0, 4),
+    ("Pose 3 - Diag Q3 (-1.5, -1.5) back to centre (-135°)", -1.5, -1.5, -3.0 * math.pi / 4.0, 3),
+    ("Pose 4 - Diag Q2 (-1.5, 1.5) back to centre (135°)",  -1.5,  1.5,  3.0 * math.pi / 4.0, 2),
+    ("Pose 5 - Axis +X (1.5, 0) at 90°",                     1.5,  0.0,  math.pi / 2.0,       1),
+    ("Pose 6 - Axis -X (-1.5, 0) at -90°",                  -1.5,  0.0, -math.pi / 2.0,       2),
+    ("Pose 7 - Axis +Y (0, 1.5) at 0°",                      0.0,  1.5,  0.0,                 1),
+    ("Pose 8 - Axis -Y (0, -1.5) at 180°",                   0.0, -1.5,  math.pi,             4),
 ]
 
 
@@ -139,15 +141,16 @@ REPORT_TEST_SCENARIOS = [
 #    composite path" without dimensions; the composite path is not implemented
 #    because its geometry is not defined in the available text.
 ISO_PATH_SCENARIOS = [
-    ("ISO Straight Path (2 m)", -2.0, 0.0, 0.0, 2, [[0.0, 0.0, 0.0]]),
-    ("ISO Rectangular Path (2 m x 2 m)", 0.0, 0.0, 0.0, 1, [
-        [2.0, 0.0, math.pi / 2.0],
-        [2.0, 2.0, math.pi],
-        [0.0, 2.0, -math.pi / 2.0],
+    ("ISO Straight Path (1.5 m)", -1.5, 0.0, 0.0, 2, [[0.0, 0.0, 0.0]]),
+    ("ISO Rectangular Path (1.5 m x 1.5 m)", 0.0, 0.0, 0.0, 1, [
+        [1.5, 0.0, math.pi / 2.0],
+        [1.5, 1.5, math.pi],
+        [0.0, 1.5, -math.pi / 2.0],
         [0.0, 0.0, 0.0],
     ]),
 ]
-ISO_TEST_SCENARIOS = ISO_PATH_SCENARIOS + [s + ([[0.0, 0.0, 0.0]],) for s in CANONICAL_TEST_SCENARIOS]
+# Default ISO suite: straight path + rectangular path + the 8 poses at 1.5 m.
+ISO_TEST_SCENARIOS = ISO_PATH_SCENARIOS + [s + ([[0.0, 0.0, 0.0]],) for s in REPORT_TEST_SCENARIOS]
 
 
 def normalize_scenario(s: Tuple[Any, ...]) -> Dict[str, Any]:

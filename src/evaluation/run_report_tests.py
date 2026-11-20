@@ -1,19 +1,18 @@
 """
-Automated Report Test Suite — Diagonal & Axis Starting Poses (ISO 18646-2)
-==========================================================================
-Executes the 8 symmetric starting poses requested for the technical report:
-
-1. Diagonal Positions (4 poses, symmetric 135° / 225°):
-   - ( 2.0,  2.0) | θ₀ = 225° (-135°) -> Frente virada para o centro (0, 0)
-   - ( 2.0, -2.0) | θ₀ = 135° (+135°) -> Frente virada para o centro (0, 0)
-   - (-2.0, -2.0) | θ₀ = 225° (-135°) -> Costas viradas para o centro (0, 0)
-   - (-2.0,  2.0) | θ₀ = 135° (+135°) -> Costas viradas para o centro (0, 0)
-
-2. On-Axis Positions at 90° to the Axis (4 poses):
-   - ( 2.0,  0.0) | θ₀ =  90° (+90°)  -> Em cima do eixo +X
-   - (-2.0,  0.0) | θ₀ = 270° (-90°)  -> Em cima do eixo -X
-   - ( 0.0,  2.0) | θ₀ =   0° (  0°)  -> Em cima do eixo +Y
-   - ( 0.0, -2.0) | θ₀ = 180° (180°)  -> Em cima do eixo -Y
+Report Test Suite — 8 starting poses at 1.5 m (ISO 18646-2 formulas)
+====================================================================
+Shortcut for `run_batch_benchmark.py --suite report`:
+1. Diagonal positions (±135°):
+   - ( 1.5,  1.5) | θ₀ = -135° -> facing the centre (0, 0)
+   - ( 1.5, -1.5) | θ₀ = +135° -> facing the centre (0, 0)
+   - (-1.5, -1.5) | θ₀ = -135° -> back to the centre (0, 0)
+   - (-1.5,  1.5) | θ₀ = +135° -> back to the centre (0, 0)
+2. On-axis positions at 90° to the axis:
+   - ( 1.5,  0.0) | θ₀ =  +90°
+   - (-1.5,  0.0) | θ₀ =  -90°
+   - ( 0.0,  1.5) | θ₀ =    0°
+   - ( 0.0, -1.5) | θ₀ =  180°
+These 8 poses are also part of the default `iso` suite.
 """
 
 from __future__ import annotations
@@ -43,7 +42,7 @@ def main() -> None:
     parser.add_argument("--outdir", type=str, default=None, help="Pasta de destino para salvar os dados e gráficos")
     parser.add_argument("--gazebo", action="store_true", help="Executar no simulador Gazebo 3D via ROS 2 (sem fallback silencioso)")
     parser.add_argument("--sim", action="store_true", help="Forçar execução em Simulação Cinemática 20 Hz")
-    parser.add_argument("--repeats", type=int, default=3, help="Número de repetições por posição (default: 3)")
+    parser.add_argument("--repeats", type=int, default=None, help="Repetitions per pose (default: iso_protocol.repeats in config.json)")
     parser.add_argument("--dwell-time", type=float, default=None, help=f"Tempo de imobilidade contínua na vaga (default: {DEFAULT_DWELL_TIME}s)")
     parser.add_argument("--max-time", type=float, default=None, help=f"Tempo máximo por tentativa (default: {DEFAULT_MAX_DURATION}s)")
     parser.add_argument("--dist-tol", type=float, default=None, help=f"Tolerância de distância na vaga (default: {DEFAULT_DIST_TOL}m)")

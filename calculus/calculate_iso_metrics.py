@@ -34,13 +34,6 @@ if _project_root not in sys.path:
 
 from src.core.config import load_config, evaluate_csv_trial_convergence
 
-try:
-    import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-    OPENPYXL_AVAILABLE = True
-except ImportError:
-    OPENPYXL_AVAILABLE = False
-
 
 def recast_angle(angle_rad: float) -> float:
     """Wraps an angle into the canonical interval (-pi, +pi] per ISO 18646-2."""
