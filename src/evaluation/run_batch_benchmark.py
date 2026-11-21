@@ -136,21 +136,9 @@ REPORT_TEST_SCENARIOS = [
 ]
 
 
-# 4. ISO 18646-2 path scenarios (6th element = ordered list of command poses).
-#    The ISO 18646-2 extract specifies "a straight path, a rectangular path and a
-#    composite path" without dimensions; the composite path is not implemented
-#    because its geometry is not defined in the available text.
-ISO_PATH_SCENARIOS = [
-    ("ISO Straight Path (1.5 m)", -1.5, 0.0, 0.0, 2, [[0.0, 0.0, 0.0]]),
-    ("ISO Rectangular Path (1.5 m x 1.5 m)", 0.0, 0.0, 0.0, 1, [
-        [1.5, 0.0, math.pi / 2.0],
-        [1.5, 1.5, math.pi],
-        [0.0, 1.5, -math.pi / 2.0],
-        [0.0, 0.0, 0.0],
-    ]),
-]
-# Default ISO suite: straight path + rectangular path + the 8 poses at 1.5 m.
-ISO_TEST_SCENARIOS = ISO_PATH_SCENARIOS + [s + ([[0.0, 0.0, 0.0]],) for s in REPORT_TEST_SCENARIOS]
+# 4. Default ISO suite: release the robot at each of the 8 starting poses at 1.5 m
+#    and let it dock at (0, 0, 0); n repeated visits from the same initial pose.
+ISO_TEST_SCENARIOS = list(REPORT_TEST_SCENARIOS)
 
 
 def normalize_scenario(s: Tuple[Any, ...]) -> Dict[str, Any]:
