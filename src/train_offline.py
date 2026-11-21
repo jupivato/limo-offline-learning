@@ -2,7 +2,7 @@
 Offline Behavioral Cloning Training Pipeline for AgileX LIMO (PioneerNN)
 ========================================================================
 Supervised offline imitation learning engine training the PioneerNN 
-controller on the canonical 5-column balanced dataset.
+controller on the balanced dataset (data/dataset.csv, 6 columns with group_id).
 
 Key Points:
 -----------
@@ -43,7 +43,6 @@ if _project_root not in sys.path:
 import torch
 import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
-TORCH_AVAILABLE = True
 
 from src.core.config import load_config
 from src.core.pioneer_nn import PioneerNN, recast_angle
@@ -390,8 +389,8 @@ def _train_with_torch(
     print("-" * 96)
     elapsed = time.time() - start_time
     print(f"\nTraining completed in {elapsed:.2f} s:")
-    print(f"  • Final Train Loss (MSE) : {avg_train_loss:.5f}")
-    print(f"  • Best Val Loss (MSE)    : {best_val_loss:.5f} (Epoch {best_epoch})")
+    print(f"  • Final Train Loss       : {avg_train_loss:.5f}  (weighted loss (MSE_v + beta*MSE_w)/(1+beta))")
+    print(f"  • Best Val Loss          : {best_val_loss:.5f} (Epoch {best_epoch})")
     print(f"  • Validation Breakdown   : MSE(v) = {best_val_v:.4f} | MSE(w) = {best_val_w:.4f}")
     print(f"  • Decision Accuracies    : v = {best_acc_v:.1f}% | w = {best_acc_w:.1f}% | Joint = {best_acc_joint:.1f}%")
 
@@ -428,6 +427,7 @@ def train_offline(
     exp_cfg = cfg["expert_and_dataset"]
     net_cfg = cfg["network_and_training"]
 
+    default_output = weights_output_path is None  # mirror + shared plot only for the published model
     dataset_path = dataset_path or exp_cfg["dataset_csv"]
     weights_output_path = weights_output_path or net_cfg["primary_weights_path"]
     history_output_path = history_output_path or net_cfg["history_path"]
@@ -478,10 +478,13 @@ def train_offline(
 
     print(f"[Success] Synaptic weights saved to: {weights_output_path}")
 
-    alt_path = os.path.join(os.path.dirname(weights_output_path), "supervised_w_torch_diff.json")
-    if os.path.abspath(weights_output_path) != os.path.abspath(alt_path):
-        shutil.copy2(weights_output_path, alt_path)
-        print(f"[Success] Synchronized mirror saved to: {alt_path}")
+    if default_output:
+        # The execution scripts read `weights_path`; keep it identical to the training output.
+        alt_path = (
+            net_cfg["weights_path"] if os.path.isabs(net_cfg["weights_path"]) else os.path.join(_project_root, net_cfg["weights_path"]))
+        if os.path.abspath(weights_output_path) != os.path.abspath(alt_path):
+            shutil.copy2(weights_output_path, alt_path)
+            print(f"[Success] Synchronized copy for execution saved to: {alt_path}")
 
     now = datetime.now()
     timestamp_folder = now.strftime("training_%Y_%m_%d_%H_%M_%S")
@@ -500,7 +503,8 @@ def train_offline(
     try:
         from src.visualization.plot_curves import plot_training_history
         plot_training_history(arch_history, output_dir=archive_dir)
-        plot_training_history(history_output_path, output_dir=os.path.join(_project_root, "data", "evaluation"))
+        if default_output:
+            plot_training_history(history_output_path, output_dir=os.path.join(_project_root, "data", "evaluation"))
         print(f"[Success] Convergence curves generated in: {archive_dir}")
     except Exception as e:
         print(f"[Notice] Plot generation skipped: {e}")
@@ -537,7 +541,7 @@ def train_offline(
         "hidden_size": hidden_size,
         "use_bias": use_bias,
         "best_val_loss": result.get("best_val_loss", 0.0),
-        "best_val_mean_mse": result.get("best_val_loss", 0.0)
+        "reported_loss_definition": "(MSE_v + beta * MSE_w) / (1 + beta) on normalized targets"
     }
     with open(os.path.join(archive_dir, "training_params.json"), "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)

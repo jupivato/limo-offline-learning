@@ -304,7 +304,7 @@ def run_autonomous_session(
                 print(f"t={elapsed:5.1f}s | Dist: {dist_xy:5.3f}m | SE(2): {dist_pose:5.3f}m | Head: {math.degrees(abs(e_theta)):5.1f}° | v_cmd: {v_cmd:+5.2f}m/s | w_cmd: {w_cmd:+5.2f}rad/s")
 
             robot.set_cmd_vel(v_cmd, w_cmd)
-            logger.log(position=pos, target=target, command=[v_cmd, w_cmd], grad=[0.0, 0.0], cost=cost)
+            logger.log(position=pos, target=target, command=[v_cmd, w_cmd])
 
             time.sleep(dt)
 
@@ -348,7 +348,8 @@ def run_autonomous_session(
                 "test_id": timestamp_folder,
                 "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "weights_path": os.path.abspath(weights_path),
-                "platform": "Robot Physique" if is_real else "Simulateur Gazebo",
+                "platform": "physical robot" if is_real else "gazebo",
+                "success_criterion": "30 s docked and stationary, evaluated on the robot odometry",
                 "target": target,
                 "start_pose": teleport_to,
                 "final_position": [round(float(p), 4) for p in final_pos],
@@ -386,7 +387,7 @@ def run_autonomous_session(
             params_path = os.path.join(test_dir, "params.json")
             with open(params_path, "w", encoding="utf-8") as f:
                 json.dump(params, f, indent=2, ensure_ascii=False)
-            print(f"[Success] Trial metadata and telemetry preserved in: {params_path}")
+            print(f"[{'Success' if success else 'Saved'}] Trial metadata and telemetry preserved in: {params_path}")
         finally:
             robot.cleanup()
             rclpy.shutdown()

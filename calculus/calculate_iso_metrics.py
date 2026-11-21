@@ -269,11 +269,14 @@ def evaluate_measurements_csv(measurements_csv: str, output_dir: str = "calculus
         xc, yc, oc_deg = _f(grp[0]["xc"]), _f(grp[0]["yc"]), _f(grp[0]["oc_deg"])
         measured = []
         drifts = []
+        n_reached = 0
         for r in grp:
+            # Rule (same as run_batch_benchmark.py and report_figures.py): every MEASURED
+            # attained pose enters Ap/Ao/Rp/Ro; the success count is reported alongside.
             x, y, th = _f(r["x"]), _f(r["y"]), _f(r["theta_deg"])
-            reached = str(r.get("reached", "True")).strip().lower() not in ("false", "0", "no", "nao", "não")
-            if x is None or y is None or th is None or not reached:
+            if x is None or y is None or th is None:
                 continue
+            n_reached += int(str(r.get("reached", "True")).strip().lower() not in ("false", "0", "no", "nao", "não"))
             measured.append({"xf": x, "yf": y, "thf": math.radians(th)})
             pooled.append({"xf": x - xc, "yf": y - yc, "thf": recast_angle(math.radians(th - oc_deg))})
             xo, yo = _f(r.get("x_odom")), _f(r.get("y_odom"))
@@ -285,7 +288,7 @@ def evaluate_measurements_csv(measurements_csv: str, output_dir: str = "calculus
             continue
         row = {
             "point": point, "xc": xc, "yc": yc, "oc_deg": oc_deg,
-            "n_rows": len(grp), "n_measured": m["n"],
+            "n_rows": len(grp), "n_measured": m["n"], "n_reached": n_reached,
             "Ap_m": round(m["Ap"], 4), "Rp_m": round(m["Rp"], 4),
             "Ao_deg": round(m["Ao_abs_deg"], 2), "Ao_signed_deg": round(m["Ao_deg"], 2),
             "Ro_deg": round(m["Ro_deg"], 2), "Sl_m": round(m["Sl"], 4), "So_deg": round(m["So_deg"], 2),

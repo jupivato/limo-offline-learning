@@ -25,8 +25,7 @@
   "iso_protocol": {
     "repeats": 10,
     "initial_pose_jitter_xy_m": 0.0,
-    "initial_pose_jitter_theta_rad": 0.0,
-    "waypoint_settle_time": 3.0
+    "initial_pose_jitter_theta_rad": 0.0
   },
   "expert_and_dataset": {
     "d_stop_outer": 0.080,

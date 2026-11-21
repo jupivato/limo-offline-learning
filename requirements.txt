@@ -1,4 +1,4 @@
 # Python dependencies of limo-offline-learning (ROS 2 itself is installed with apt, see docs/INSTALL.md)
 torch>=2.0.0
-numpy>=1.24.0
-matplotlib>=3.7.0
+numpy>=1.21
+matplotlib>=3.5

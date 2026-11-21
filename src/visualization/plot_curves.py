@@ -1,7 +1,7 @@
 """
 Offline Training Convergence Curve Visualizer
 =============================================
-Visualizes the evolution of the Mean Squared Error (MSE) loss function for
+Visualizes the evolution of the weighted loss (MSE_v + beta*MSE_w)/(1+beta) for
 training and validation sets, along with learning rate scheduling dynamics.
 
 Generates two output formats:
@@ -85,8 +85,8 @@ def plot_training_history(
         # Subplot 1: MSE Loss Curve
         ax1.set_facecolor("#fafbfc")
         ax1.grid(True, linestyle="--", alpha=0.6, color="#cbd5e1")
-        ax1.plot(epochs, train_loss, label="Training Loss (Train MSE)", color="#1f77b4", linewidth=2.0)
-        ax1.plot(epochs, val_loss, label="Validation Loss (Val MSE)", color="#d62728", linewidth=2.0, linestyle="--")
+        ax1.plot(epochs, train_loss, label="Training loss (weighted MSE)", color="#1f77b4", linewidth=2.0)
+        ax1.plot(epochs, val_loss, label="Validation loss (weighted MSE)", color="#d62728", linewidth=2.0, linestyle="--")
 
         # Marker for best validation epoch
         min_val_idx = val_loss.index(min(val_loss))
@@ -98,7 +98,7 @@ def plot_training_history(
         opt_name = str(history.get("optimizer", "unknown optimizer"))
         opt_desc = "AdamW" if "ADAMW" in opt_name.upper() else ("SGD" if "SGD" in opt_name.upper() else opt_name)
 
-        ax1.set_ylabel("Mean Squared Error (MSE)", fontsize=11, fontweight="bold")
+        ax1.set_ylabel("Weighted MSE (MSE_v + β·MSE_w)/(1+β)", fontsize=11, fontweight="bold")
         ax1.set_title(f"Supervised Learning Convergence — PioneerNN ({opt_desc})",
                       fontsize=13, fontweight="bold", pad=12)
         ax1.legend(loc="upper right", framealpha=0.95, facecolor="#ffffff", edgecolor="#e2e8f0", fontsize=10)

@@ -1,7 +1,7 @@
 """
 Canonical Offline Dataset Generator for Mobile Robot Docking
 ============================================================
-Generates the canonical 5-column supervisory training dataset for offline 
+Generates the 6-column supervisory training dataset (inputs, v, w, group_id) for offline 
 behavioral cloning of the PioneerNN controller on the AgileX LIMO mobile robot.
 
 Theoretical Framework:
@@ -377,12 +377,12 @@ def generate_balanced_dataset(
 def build_dataset(
     output_path: Optional[str] = None,
     samples_per_class: Optional[int] = None,
-    config_path: Optional[str] = None,
 ) -> int:
     """
-    Executes dataset construction and exports the canonical 5-column CSV.
+    Executes dataset construction and exports the 6-column CSV. All expert gains
+    and grid parameters come from config.json (or LIMO_CONFIG_PATH), read at import.
     """
-    cfg = load_config(config_path)
+    cfg = load_config()
     exp_cfg = cfg["expert_and_dataset"]
     out_csv = output_path or exp_cfg["dataset_csv"]
     spc = int(samples_per_class if samples_per_class is not None else exp_cfg["samples_per_class"])
@@ -423,7 +423,7 @@ def build_dataset(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Generate balanced 5-column LIMO offline dataset.")
+    parser = argparse.ArgumentParser(description="Generate the balanced LIMO offline dataset (config.json -> data/dataset.csv).")
     parser.add_argument("--output", type=str, default=None, help="Destination CSV file path")
     parser.add_argument("--samples-per-class", type=int, default=None, help="Quota per maneuver class")
     args = parser.parse_args()
