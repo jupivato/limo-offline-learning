@@ -13,7 +13,7 @@ essayer une autre configuration sans modifier le fichier :
 |---|---|
 | `kinematics` | $V_{max}$ = 0,50 m/s, $\Omega_{max}$ = 1,00 rad/s, arène ±5 m, période `dt` = 0,05 s (20 Hz), `speed_scale` = 0,55 |
 | `docking_and_iso` | tolérances d'amarrage (8 cm, 0,26 rad ≈ 15°), critères d'immobilité, maintien 30 s, durée max 150 s, limites du projet |
-| `iso_protocol` | répétitions (10), bruit de pose initiale (0 = même pose), temps d'arrêt aux poses intermédiaires (3 s, utilisé seulement si un scénario enchaîne plusieurs cibles) |
+| `iso_protocol` | répétitions (10), bruit de pose initiale (0 = même pose, comme l'exige la norme) |
 | `expert_and_dataset` | gains et seuils du superviseur expert, grille et taille du jeu de données |
 | `network_and_training` | architecture, optimiseur, taux d'apprentissage et *weight decay* par groupe, batch, époques, pondération de la perte, graine, chemins |
 | `ros2_and_safety` | topics ROS 2, watchdog odométrique, nom du modèle Gazebo |
@@ -93,17 +93,20 @@ Pour les regénérer à partir d'un historique, par exemple celui du modèle pub
 python3 src/visualization/plot_curves.py --history models/training_history.json --outdir data/evaluation
 ```
 
-Graphique du haut : perte d'entraînement et de validation, avec la meilleure époque.
+Graphique du haut : perte d'entraînement et de validation, avec la meilleure époque. La
+« perte » est la moyenne pondérée $(\text{EQM}_v + \beta\,\text{EQM}_\omega)/(1+\beta)$ sur les
+cibles normalisées ($\beta$ = 0,3).
 Graphique du bas : taux d'apprentissage de la couche cachée (décroissance cosinus).
 
-## 4. Analyser le modèle et le jeu de données
+## 4. Ce que le réseau a appris : carte de la politique
 
 ```bash
-python3 src/visualization/plot_confusion_and_dataset_analysis.py
+python3 src/visualization/report_figures.py --policy --policy-etheta 0 90
 ```
 
-Produit dans `docs/images/` : matrices de confusion des décisions linéaires et angulaires,
-carte de couverture spatiale du jeu de données, histogrammes expert vs réseau.
+Compare, dans le repère du robot, les commandes $v$ et $\omega$ de l'expert et du réseau
+(et leur écart) pour une cible placée partout dans un carré de 4 m × 4 m, à écart de cap
+fixé. Sortie : `docs/report_material/figures/F2_carte_politique_etheta_*.pdf` / `.png`.
 
 ## 5. Architecture et normalisation
 

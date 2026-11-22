@@ -55,6 +55,26 @@ télémétrie, un graphique et `params.json` sont enregistrés dans
 La vitesse vient de `config.json` (`speed_scale` = 0,55, soit 0,275 m/s, la même qu'en
 simulation). `--speed-scale 0.4` la réduit ponctuellement.
 
+## Récupérer les résultats sans réseau commun
+
+Les métriques ISO 18646-2 **n'ont besoin d'aucun fichier du robot** : les poses atteintes
+sont mesurées au sol et notées à la main dans la feuille de mesures, directement sur le PC.
+Les fichiers du robot (`data/evaluation/test_*`) ne servent qu'aux trajectoires et à la
+vérification.
+
+Sans SSH (PC et robot pas sur le même réseau), le plus simple est une **clé USB** branchée
+sur le robot (clavier et écran, ou session locale) :
+
+```bash
+lsblk                                   # repérer la clé (ex. /media/agilex/CLE)
+cp -r ~/limo-offline-learning/data/evaluation/test_* /media/agilex/CLE/
+sync                                    # attendre la fin de l'écriture avant de retirer la clé
+```
+
+Alternatives : câble Ethernet direct entre le PC et le robot (puis `scp`), ou connexion du
+PC au point d'accès Wi-Fi du robot s'il en a un. Sur le PC, copier les dossiers dans
+`data/evaluation/` du dépôt, puis générer les figures avec `report_figures.py --sessions`.
+
 ## Outils utiles
 
 - **Pose en direct** : `python3 src/ros2/show_pose.py` affiche $x$, $y$ et le cap en continu.
@@ -69,6 +89,16 @@ simulation). `--speed-scale 0.4` la réduit ponctuellement.
 ## Mesurer la précision sur le robot
 
 L'odométrie ne mesure que ce que le robot *croit* : pour les métriques ISO 18646-2, la pose
-d'arrivée doit être mesurée au sol. La procédure complète (repère au sol, deux marques sur le
-robot, feuille de mesures, `calculate_iso_metrics.py --manual`) est décrite dans
-[`ISO_EVALUATION.md`](ISO_EVALUATION.md#sur-le-robot-réel--mesure-manuelle).
+d'arrivée doit être mesurée au sol :
+
+1. Marquer au sol l'origine (0, 0), un axe X (direction 0°) et un axe Y.
+2. Coller deux repères sur le robot : centre de l'avant (F) et centre de l'arrière (T).
+3. Marquer au sol la position de F et T pour chaque pose de départ, et repartir **exactement
+   de la même pose** à chaque répétition (robot replacé à la main, puis `--teleport-to X Y THETA`).
+4. À l'arrivée, mesurer F et T : position = milieu de F et T, cap $\theta = \text{atan2}(y_F - y_T,\ x_F - x_T)$.
+5. Noter une ligne par essai (10 répétitions par pose) dans une copie de la feuille
+   [`iso_manual_measurements_template.csv`](iso_manual_measurements_template.csv).
+6. Calculer $A_p$, $A_o$, $R_p$, $R_o$ par pose :
+   ```bash
+   python3 calculus/calculate_iso_metrics.py --manual ~/mes_mesures.csv
+   ```

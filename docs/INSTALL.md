@@ -103,5 +103,4 @@ grep -E "odometry_source|wheel_separation|<mu1>|<mu2>" \
 ```
 
 Pour comparer des résultats, ne pas recompiler `limo_description` avec d'autres valeurs : le
-modèle doit rester identique pour tous les essais. Les effets de `odometry_source` sur la
-mesure sont expliqués dans [`ISO_EVALUATION.md`](ISO_EVALUATION.md#pourquoi-mesurer-la-pose-réelle-).
+modèle doit rester identique pour tous les essais.

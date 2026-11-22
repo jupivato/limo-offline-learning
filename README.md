@@ -38,8 +38,7 @@ Tous les paramètres (cinématique, expert, entraînement, protocole ISO, ROS 2)
 
 1. [`docs/INSTALL.md`](docs/INSTALL.md) : installer l'environnement (ROS 2, Gazebo, dépendances Python)
 2. [`docs/TRAINING.md`](docs/TRAINING.md) : générer le jeu de données, entraîner le réseau, trouver les courbes d'apprentissage
-3. [`docs/ISO_EVALUATION.md`](docs/ISO_EVALUATION.md) : lancer les tests selon la norme ISO 18646-2 (Gazebo et robot réel)
-4. [`docs/ROBOTS.md`](docs/ROBOTS.md) : faire tourner le contrôleur sur le robot physique
+3. [`docs/ROBOTS.md`](docs/ROBOTS.md) : faire tourner le contrôleur sur le robot physique et mesurer ses performances (ISO 18646-2)
 
 En bref :
 
@@ -58,6 +57,7 @@ python3 src/evaluation/run_batch_benchmark.py --gazebo      # terminal 2 : campa
 ```
 config.json                        tous les paramètres du projet (source unique)
 requirements.txt                   dépendances Python
+CHANGELOG.md                       historique des versions
 src/
   generate_dataset.py              superviseur expert + génération du jeu de données
   train_offline.py                 entraînement supervisé de la PioneerNN
@@ -67,19 +67,15 @@ src/
   ros2/show_pose.py                affichage de la pose en direct dans le terminal
   evaluation/run_autonomous.py     un essai d'amarrage (Gazebo ou robot réel)
   evaluation/run_batch_benchmark.py   campagne de tests (suites iso, report, canonical, ...)
-  evaluation/run_report_tests.py   raccourci pour la suite « report » (8 poses à 1,5 m)
   evaluation/data_logger.py        enregistrement CSV 20 Hz et graphiques par essai
-  visualization/plot_curves.py     courbes d'apprentissage
-  visualization/benchmark_visualizer.py   planches de trajectoires et tableau de bord HTML
-  visualization/plot_confusion_and_dataset_analysis.py   matrices de confusion, couverture du dataset
+  visualization/plot_curves.py     courbes d'apprentissage (après chaque entraînement)
+  visualization/benchmark_visualizer.py   vue d'ensemble d'une campagne (trajectoires, tableau de bord HTML)
+  visualization/report_figures.py  figures et tableaux de synthèse (PDF/PNG, LaTeX)
 calculus/calculate_iso_metrics.py  calcul des métriques ISO 18646-2 (campagne ou mesures manuelles)
 data/dataset.csv                   jeu de données (45 000 exemples, 9 classes de manœuvres)
 models/                            poids entraînés et historique d'apprentissage
-docs/                              documentation, modèle de feuille de mesures, extension Ackermann
+docs/                              documentation, modèle de feuille de mesures
 ```
-
-[`docs/ACKERMANN_THEORETICAL_EXTENSION.md`](docs/ACKERMANN_THEORETICAL_EXTENSION.md) décrit,
-à titre théorique, comment adapter l'approche à un robot à direction Ackermann.
 
 ## Contexte
 
