@@ -52,6 +52,22 @@ ros2 launch limo_description gazebo_models_diff.launch.py   # terminal 1 : simul
 python3 src/evaluation/run_batch_benchmark.py --gazebo      # terminal 2 : campagne
 ```
 
+Sur le robot réel, par exemple le **LIMO COBOT** (ROS 2 Foxy), tout se lance sur le robot ;
+dans chaque nouveau terminal, répondre `2` à la question `ros: noetic(1) foxy(2) ?` :
+
+```bash
+# terminal 1 : driver (robot posé sur le quai, cap à 0°)
+source /opt/ros/foxy/setup.bash && source ~/limo_ros2_ws/install/setup.bash
+ros2 launch limo_base limo_base.launch.py
+# terminal 2 : téléopération pour éloigner le robot (k = arrêt, puis Ctrl + C)
+source /opt/ros/foxy/setup.bash && ros2 run teleop_twist_keyboard teleop_twist_keyboard
+# terminal 3 : contrôleur (Entrée pour démarrer)
+source /opt/ros/foxy/setup.bash && cd ~/limo-offline-learning && python3 src/evaluation/run_autonomous.py --real
+```
+
+Sur le LIMO standard (Humble) : `humble` et `~/agilex_ws`. Détails et dépannage :
+[`docs/ROBOTS.md`](docs/ROBOTS.md).
+
 ## Structure du dépôt
 
 ```
