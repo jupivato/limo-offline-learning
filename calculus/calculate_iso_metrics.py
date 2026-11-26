@@ -89,8 +89,10 @@ def compute_iso_18646_metrics(
         Sl = math.sqrt(sum((l - l_bar) ** 2 for l in ls) / (n - 1))
         So_rad = math.sqrt(sum((z - z_bar) ** 2 for z in zs) / (n - 1))
     else:
-        Sl = 0.0
-        So_rad = 0.0
+        # With a single attained pose the sample standard deviation (n - 1 dof) is undefined, so Rp and Ro are
+        # undefined too (NaN), not 0: a repeatability cannot be measured from one trial.
+        Sl = float("nan")
+        So_rad = float("nan")
 
     So_deg = math.degrees(So_rad)
 
